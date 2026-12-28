@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+{% block title %}Learning &amp; Calibration · Niveshak{% endblock %}
+{% block topbar_title %}Closed-Loop Learning &amp; Calibration{% endblock %}
+{% block topbar_sub %}3-tier guardrailed HITL learning · Autonomy readiness, shadow challengers, post-mortem lessons &amp; telemetry{% endblock %}
+{% block content %}
+
+{% set total_chk = ready.checks | length %}
+{% set passed_chk = ready.checks.values() | select | list | length %}
+{% set dash_chk = ((passed_chk / total_chk) * 175.9) | round(1) if total_chk else 0 %}
+
+{% if drift.alert %}
+<div class="callout bad">
+  <b>DRIFT ALERT:</b> {{ drift.reasons | join("; ") }}
+</div>
+{% endif %}
+
+<section class="viz-grid" style="align-items:stretch">
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <div>
+        <h2>Closed-loop learning &amp; autonomy status</h2>
+        <div class="card-sub">Live rules graduate to autonomy only when every statistical gate passes</div>
+      </div>
+      <span class="pill {{ 'ok' if ready.ready else 'warn' }}">{{ 'AUTONOMY READY' if ready.ready else 'NOT READY' }}</span>
+    </div>
+    <div class="ring-card" style="border:0;padding:4px 0 0;background:transparent">
+      <svg class="ring-svg" viewBox="0 0 68 68">
+        <circle cx="34" cy="34" r="28" fill="none" stroke="var(--line)" stroke-width="6"/>
+        <circle cx="34" cy="34" r="28" fill="none" stroke="{{ 'var(--pos)' if ready.ready else 'var(--warn)' }}" stroke-width="6"
+                stroke-dasharray="{{ dash_chk }} 175.9" stroke-linecap="round" transform="rotate(-90 34 34)"/>
+        <text x="34" y="38" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="750" font-family="var(--mono)">{{ passed_chk }}/{{ total_chk }}</text>
+      </svg>
+      <ul class="check-list" style="margin:0;flex:1">
+        {% for k, ok in ready.checks.items() %}
+        <li><span>{{ '✅' if ok else '❌' }}</span><span>{{ k }}</span></li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <div>
+        <h2>Live Paper Track Record</h2>
+        <div class="card-sub">Signal ledger marked-to-market by <code>niveshak review</code></div>
+      </div>
+    </div>
+    {% if record %}
+    <div class="kpi-grid kpi-grid-3" style="margin-bottom:0">
+      {% for rating_key in ['BUY', 'WATCHLIST', 'AVOID'] %}
+      {% set stats = record.get(rating_key) %}
+      {% if stats %}
+      <div class="kpi-card {{ 'ok' if rating_key == 'BUY' else ('bad' if rating_key == 'AVOID' else 'warn') }}">
+        <div class="kpi-top">
+          <span class="kpi-label">{{ rating_key }}</span>
+          <span class="pill neutral">{{ stats.signals }} total</span>
+        </div>
+        <div class="kpi-value" style="font-size:20px">{{ stats.open }} <span class="small muted" style="font-weight:500">open</span></div>
+        <div class="kpi-foot">
+          Closed: <b>{{ stats.closed }}</b>
+          {% if stats.open_mean_excess_pct is not none %}
+          · Open excess <b class="{{ 'pos' if stats.open_mean_excess_pct >= 0 else 'neg' }}">{{ '%+.2f' % stats.open_mean_excess_pct }}%</b>
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted small">No signals recorded in the paper ledger yet.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Shadow challengers vs champion (<code>{{ cmp.champion_rule }}</code>)</h2>
+      <div class="card-sub">Five zero-extra-LLM challengers scored in parallel; config changes only via explicit HITL promotion</div>
+    </div>
+  </div>
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead>
+        <tr>
+          <th>Strategy</th><th class="t-right">Open BUY</th><th class="t-right">Closed BUY</th>
+          <th class="t-right">Mean Excess</th><th class="t-right">Net After Tax</th>
+          <th class="t-right">Hit Rate</th><th class="t-right">t-stat</th>
+          <th class="t-right">Delta Net</th><th class="t-right">Top-10% Kept</th>
+          <th class="t-right">Stop Δ</th><th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr style="background:var(--accent-soft)">
+          <td><b>{{ cmp.champion_rule }}</b> <span class="pill info">champion</span></td>
+          <td class="t-right mono">{{ cmp.champion.open }}</td>
+          <td class="t-right mono">{{ cmp.champion.closed }}</td>
+          <td class="t-right mono">{{ cmp.champion.mean_excess_pct if cmp.champion.mean_excess_pct is not none else '–' }}</td>
+          <td class="t-right mono">{{ cmp.champion.mean_net_ret_pct if cmp.champion.mean_net_ret_pct is not none else '–' }}</td>
+          <td class="t-right mono">{{ cmp.champion.hit_rate_pct if cmp.champion.hit_rate_pct is not none else '–' }}</td>
+          <td class="t-right mono">{{ cmp.champion.t_stat if cmp.champion.t_stat is not none else '–' }}</td>
+          <td class="t-right mono muted">–</td>
+          <td class="t-right mono">100%</td>
+          <td class="t-right mono">{{ cmp.champion.stop_rate_pct if cmp.champion.stop_rate_pct is not none else '–' }}</td>
+          <td><span class="pill ok">active</span></td>
+        </tr>
+        {% for c in cmp.challengers %}
+        <tr>
+          <td><code>shadow:{{ c.name }}</code><span class="sub-text">{{ c.description }}</span></td>
+          <td class="t-right mono">{{ c.open }}</td>
+          <td class="t-right mono">{{ c.closed }}</td>
+          <td class="t-right mono">{{ c.mean_excess_pct if c.mean_excess_pct is not none else '–' }}</td>
+          <td class="t-right mono">{{ c.mean_net_ret_pct if c.mean_net_ret_pct is not none else '–' }}</td>
+          <td class="t-right mono">{{ c.hit_rate_pct if c.hit_rate_pct is not none else '–' }}</td>
+          <td class="t-right mono">{{ c.t_stat if c.t_stat is not none else '–' }}</td>
+          <td class="t-right mono {{ 'pos' if (c.delta_net_ret_pp or 0) > 0 else ('neg' if (c.delta_net_ret_pp or 0) < 0 else '') }}">{{ c.delta_net_ret_pp if c.delta_net_ret_pp is not none else '–' }}</td>
+          <td class="t-right mono">{{ c.right_tail_retained_pct if c.right_tail_retained_pct is not none else '–' }}</td>
+          <td class="t-right mono">{{ c.stop_rate_delta_pp if c.stop_rate_delta_pp is not none else '–' }}</td>
+          <td><span class="pill {{ 'ok' if c.eligible else 'warn' }}">{{ 'eligible' if c.eligible else 'gathering data' }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if proposals %}
+  <div style="margin-top:16px">
+    <h3>HITL Promotion Proposals</h3>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+      {% for p in proposals %}
+      <div class="callout {{ 'ok' if p.status == 'promoted' else ('warn' if p.status == 'pending' else '') }}" style="margin:0;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div>
+          <code>#{{ p.id }}</code> <span class="pill neutral">{{ p.status }}</span>
+          <b>{{ p.challenger }}</b> — {{ p.summary }}
+        </div>
+        {% if p.status == 'pending' %}
+        <button type="button" class="copy-btn" data-copy="uv run niveshak promote {{ p.id }}">Copy promote cmd</button>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card" data-tabs>
+  <div class="card-head">
+    <div>
+      <h2>BUY Calibration Attribution</h2>
+      <div class="card-sub">Closed BUY excess returns segmented by confidence, Debate Judge, market regime, risk flags &amp; industry</div>
+    </div>
+    <span class="pill neutral">{{ cal.closed_buy_total }} closed BUY</span>
+  </div>
+  {% if cal.closed_buy_total > 0 %}
+    {% set cal_dims = [
+      ('conf', 'Confidence', cal.get('by_confidence')),
+      ('judge', 'Debate Judge', cal.get('by_judge_side')),
+      ('hr', 'Human Review', cal.get('by_human_review')),
+      ('regime', 'Market Regime', cal.get('by_regime')),
+      ('flag', 'Risk Flags', cal.get('by_risk_flag')),
+      ('ind', 'Industry', cal.get('by_industry'))
+    ] %}
+    <div class="tab-bar" style="margin-bottom:12px">
+      {% for tid, tlbl, tdata in cal_dims if tdata %}
+      <button type="button" class="tab-btn {{ 'active' if loop.first else '' }}" data-tab="{{ tid }}">{{ tlbl }}</button>
+      {% endfor %}
+    </div>
+    {% for tid, tlbl, tdata in cal_dims if tdata %}
+    <div class="tab-panel {{ 'active' if loop.first else '' }}" data-tab-panel="{{ tid }}">
+      <div class="tbl-wrap">
+        <table class="tbl small">
+          <thead><tr><th>Bucket</th><th class="t-right">Trades (n)</th><th class="t-right">Mean Excess</th><th class="t-right">Hit Rate</th><th class="t-right">t-stat</th><th class="t-right">Stop Rate</th><th class="t-right">Mean MAE</th></tr></thead>
+          <tbody>
+            {% for bucket, st in tdata.items() %}
+            <tr>
+              <td><b>{{ bucket }}</b></td>
+              <td class="t-right mono">{{ st.n }}</td>
+              <td class="t-right mono {{ 'pos' if (st.mean_excess_pct or 0) >= 0 else 'neg' }}">{{ ('%+.2f pp' % st.mean_excess_pct) if st.mean_excess_pct is not none else '–' }}</td>
+              <td class="t-right mono">{{ ('%.1f%%' % st.hit_rate_pct) if st.hit_rate_pct is not none else '–' }}</td>
+              <td class="t-right mono">{{ st.t_stat if st.t_stat is not none else '–' }}</td>
+              <td class="t-right mono">{{ ('%.1f%%' % st.stop_rate_pct) if st.stop_rate_pct is not none else '–' }}</td>
+              <td class="t-right mono">{{ ('%.1f%%' % st.mean_mae_pct) if st.mean_mae_pct is not none else '–' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endfor %}
+  {% else %}
+    <p class="muted small" style="margin:0">No closed BUY signals yet. Calibration breakdowns populate automatically as <code>niveshak review</code> closes trades on target, stop, or horizon.</p>
+  {% endif %}
+</section>
+
+<section class="viz-grid viz-grid-equal">
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <div>
+        <h2>Post-mortem lessons (<code>L.*</code>)</h2>
+        <div class="card-sub">Point-in-time episodic memory retrieved as citable evidence in future runs</div>
+      </div>
+      <span class="pill neutral">{{ lessons | length }} shown</span>
+    </div>
+    {% if lessons %}
+    <div class="tbl-wrap">
+      <table class="tbl small">
+        <thead><tr><th>ID / Date</th><th>Symbol</th><th>Class</th><th class="t-right">Excess</th><th>Lesson &amp; Next Check</th></tr></thead>
+        <tbody>
+          {% for ls in lessons %}
+          <tr>
+            <td><code>L.{{ ls.id }}</code><span class="sub-text mono">{{ ls.resolved_at }}</span></td>
+            <td class="mono"><b>{{ ls.symbol }}</b></td>
+            <td><span class="pill {{ 'ok' if ls.error_class == 'clean_winner' else 'warn' }}">{{ ls.error_class }}</span></td>
+            <td class="t-right mono {{ 'pos' if (ls.excess_pct or 0) >= 0 else 'neg' }}">{{ ls.excess_pct }} pp</td>
+            <td>{{ ls.lesson_text }}<span class="sub-text">Check: {{ ls.check_next_time }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted small" style="margin:0">No closed signals reflected yet. Lessons appear automatically after <code>niveshak review</code> closes trades.</p>
+    {% endif %}
+  </div>
+
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <div>
+        <h2>Verification &amp; data error telemetry</h2>
+        <div class="card-sub">Recurring LLM claim-audit &amp; data cross-check anomalies</div>
+      </div>
+      <span class="pill {{ 'warn' if errors.total else 'ok' }}">{{ errors.total }} logged</span>
+    </div>
+    {% if errors.by_agent_kind %}
+    <div class="tbl-wrap" style="margin-bottom:10px">
+      <table class="tbl small">
+        <thead><tr><th>Agent</th><th>Kind</th><th class="t-right">Count</th><th>Latest Example</th></tr></thead>
+        <tbody>
+          {% for e in errors.by_agent_kind %}
+          <tr>
+            <td><b>{{ e.agent }}</b></td>
+            <td><code>{{ e.kind }}</code></td>
+            <td class="t-right mono"><b>{{ e.count }}</b></td>
+            <td class="muted">{{ e.example }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if errors.hints %}
+    <div class="callout warn" style="margin:0">
+      <b>Engineering Hints</b>
+      <ul style="margin:5px 0 0;padding-left:18px">{% for h in errors.hints %}<li>{{ h }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    {% else %}
+    <p class="muted small" style="margin:0">No verification or cross-check anomalies logged yet.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

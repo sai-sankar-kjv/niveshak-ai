@@ -1,0 +1,7 @@
+# Manually maintained policy facts (no stable free API). Update after each RBI MPC meeting.
+rbi:
+  repo_rate_pct: 6.00
+  change_bps: 50            # last change (+ hike / - cut)
+  stance: calibrated tightening
+  last_mpc_date: 2026-12-04
+  source: https://www.rbi.org.in/scripts/FS_PressRelease.aspx?prid=64116

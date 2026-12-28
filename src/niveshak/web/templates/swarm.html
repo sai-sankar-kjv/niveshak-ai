@@ -1,0 +1,315 @@
+{% extends "base.html" %}
+{% block title %}Swarm Paper Trading · Niveshak{% endblock %}
+{% block topbar_title %}Niveshak Swarm · MegaBull Paper Trading{% endblock %}
+{% block topbar_sub %}Autonomous virtual-money CNC simulator vs rules-only shadow book &amp; go-live scorecard{% endblock %}
+{% block content %}
+
+<section class="card">
+  <div class="card-head" style="margin-bottom:8px">
+    <div>
+      <h2>Niveshak Swarm · MegaBull Paper Trading</h2>
+      <div class="card-sub">
+        Decide: <span class="pill {{ 'ok' if sched.decide.loaded else 'warn' }}">{{ sched.decide.schedule if sched.decide.loaded else 'NOT SCHEDULED' }}</span>
+        &nbsp;Execute: <span class="pill {{ 'ok' if sched.execute.loaded else 'warn' }}">{{ sched.execute.schedule if sched.execute.loaded else 'NOT SCHEDULED' }}</span>
+        &nbsp;· Last decide: <b class="mono">{{ last_decide_at or 'never' }}</b>
+        &nbsp;· Last execute: <b class="mono">{{ last_execute_at or 'never' }}</b>
+      </div>
+    </div>
+    <form id="swarm-halt-form" method="post" action="/swarm/halt" style="margin:0">
+      <button type="submit" class="btn btn-danger">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        Halt All Swarm Books
+      </button>
+    </form>
+  </div>
+  {% if halt_notice %}
+  <div class="callout bad" style="margin:10px 0 0">
+    <b>{{ halt_notice }}</b> — Resume via CLI only: <code>uv run niveshak swarm resume</code>
+  </div>
+  {% endif %}
+</section>
+
+<div class="modal-backdrop no-print" id="halt-modal" role="dialog" aria-modal="true" aria-label="Confirm Swarm Halt">
+  <div class="modal-panel" style="max-width:440px;padding:20px">
+    <h2 style="margin:0 0 8px">Halt all Swarm paper-trading books?</h2>
+    <p class="small muted" style="margin:0 0 16px">
+      This immediately sets every active Swarm book to <code>halted</code>. Resuming requires explicit CLI approval (<code>uv run niveshak swarm resume</code>).
+    </p>
+    <div style="display:flex;justify-content:flex-end;gap:10px">
+      <button type="button" class="btn btn-ghost" id="halt-cancel">Cancel</button>
+      <button type="button" class="btn btn-danger" id="halt-confirm">Confirm Halt</button>
+    </div>
+  </div>
+</div>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Multi-Book Comparison</h2>
+      <div class="card-sub">Dual NAV tracking (Modelled Net after costs/tax vs Raw NAV) alongside Nifty 500 &amp; Momentum benchmarks</div>
+    </div>
+    <div class="pill-row">
+      <span class="pill neutral">Nifty 500: <b>{{ scorecard.benchmarks.nifty500_net_return_pct if scorecard.benchmarks.nifty500_net_return_pct is not none else '–' }}%</b></span>
+      <span class="pill neutral">MOMENTUM.NS: <b>{{ scorecard.benchmarks.momentum30_net_return_pct if scorecard.benchmarks.momentum30_net_return_pct is not none else '–' }}%</b></span>
+    </div>
+  </div>
+
+  {% if scorecard.books %}
+  <div class="book-grid">
+    {% for bid, b in scorecard.books.items() %}
+    <div class="book-card">
+      <div class="book-card-head">
+        <div>
+          <div class="mono" style="font-weight:750;font-size:14px">{{ bid }}</div>
+          <div class="small muted">{{ b.kind }}</div>
+        </div>
+        <span class="pill {{ 'ok' if b.status == 'active' else ('bad' if b.status == 'halted' else 'warn') }}">{{ b.status }}</span>
+      </div>
+      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px">
+        <div class="kpi-value" style="font-size:22px">₹{{ b.modelled_nav | inr(0) }}</div>
+        <span class="pill {{ 'ok' if b.modelled_return_pct >= 0 else 'bad' }}">{{ '%+.2f' % b.modelled_return_pct }}%</span>
+      </div>
+      <div class="book-metrics">
+        <div><div class="bm-lbl">Raw NAV</div><div class="bm-val">₹{{ b.raw_nav | inr(0) }}</div></div>
+        <div><div class="bm-lbl">Max / Cur DD</div><div class="bm-val">{{ '%.1f' % b.daily_max_drawdown_pct }}% / {{ '%.1f' % b.current_drawdown_pct }}%</div></div>
+        <div><div class="bm-lbl">Positions</div><div class="bm-val">{{ b.open_positions }}</div></div>
+      </div>
+      {% if b.frozen_symbols %}
+      <div class="small neg" style="margin-top:8px">Frozen: {{ b.frozen_symbols | join(', ') }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <p>No swarm books initialized yet.</p>
+    <div class="cli-box" style="max-width:480px;margin:10px auto 0">
+      <code>uv run niveshak swarm doctor &amp;&amp; uv run niveshak swarm decide --dry-run</code>
+      <button type="button" class="copy-btn" data-copy="uv run niveshak swarm doctor && uv run niveshak swarm decide --dry-run">Copy</button>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+{% if nav_history %}
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Daily NAV Equity Curve</h2>
+      <div class="card-sub">Latest {{ nav_history | length }} sessions · Hover chart to inspect exact daily Modelled Net NAV, Raw NAV &amp; Drawdown</div>
+    </div>
+    <div class="chart-legend-inline">
+      <span><i class="legend-swatch" style="background:#3b82f6"></i> Modelled Net NAV</span>
+      <span><i class="legend-swatch" style="background:var(--muted)"></i> Raw NAV</span>
+    </div>
+  </div>
+  <script type="application/json" id="swarm-nav-data">
+    [{% for r in nav_history %}{"as_of": {{ r.as_of | string | tojson }}, "modelled": {{ r.modelled_nav }}, "raw": {{ r.raw_nav }}, "dd": {{ r.daily_drawdown_pct }}}{{ "," if not loop.last }}{% endfor %}]
+  </script>
+  {% if nav_history | length >= 2 %}
+    <div id="swarm-nav-chart"></div>
+  {% else %}
+    <p class="small muted">Equity curve appears automatically once 2 or more daily NAV snapshots are recorded.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Two-Tier Go-Live Scorecard</h2>
+      <div class="card-sub">{{ scorecard.tier1_operational.note }}</div>
+    </div>
+  </div>
+  <div class="viz-grid viz-grid-equal" style="margin-bottom:0">
+    {% for title, tier in [('Tier 1 · Operational Readiness', scorecard.tier1_operational), ('Tier 2 · Strategy Criteria', scorecard.tier2_strategy)] %}
+    {% set total_c = tier.checks | length %}
+    {% set passed_c = tier.checks.values() | select | list | length %}
+    {% set pct_c = ((passed_c / total_c) * 100) | round(0) | int if total_c else 0 %}
+    {% set dash_c = (pct_c / 100 * 175.9) | round(1) %}
+    <div class="ring-card">
+      <svg class="ring-svg" viewBox="0 0 68 68">
+        <circle cx="34" cy="34" r="28" fill="none" stroke="var(--line)" stroke-width="6"/>
+        <circle cx="34" cy="34" r="28" fill="none" stroke="{{ 'var(--pos)' if tier.ready else 'var(--accent)' }}" stroke-width="6"
+                stroke-dasharray="{{ dash_c }} 175.9" stroke-linecap="round" transform="rotate(-90 34 34)"/>
+        <text x="34" y="38" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="750" font-family="var(--mono)">{{ passed_c }}/{{ total_c }}</text>
+      </svg>
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h3 style="margin:0">{{ title }}</h3>
+          <span class="pill {{ 'ok' if tier.ready else 'warn' }}">{{ 'PASS' if tier.ready else 'PENDING' }}</span>
+        </div>
+        <ul class="check-list">
+          {% for k, ok in tier.checks.items() %}
+          <li><span>{{ '✅' if ok else '❌' }}</span><span>{{ k }}</span></li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Open Holdings (<code>niveshak_swarm</code>)</h2>
+      <div class="card-sub">Current open CNC lots and trailing weekly stops</div>
+    </div>
+    <span class="pill neutral">{{ lots | length }} open lots</span>
+  </div>
+  {% if lots %}
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead><tr><th>Symbol</th><th>Industry</th><th class="t-right">Qty</th><th class="t-right">Buy Price</th><th>Buy Date</th><th class="t-right">Trailing Stop</th></tr></thead>
+      <tbody>
+        {% for lt in lots %}
+        {% set rlink = report_links.get(lt.symbol) %}
+        <tr>
+          <td>{% if rlink %}<a class="sym-link" href="{{ rlink }}">{{ lt.symbol }}</a>{% else %}<b class="mono">{{ lt.symbol }}</b>{% endif %}</td>
+          <td>{{ lt.industry }}</td>
+          <td class="t-right mono">{{ lt.remaining_qty }}</td>
+          <td class="t-right mono">₹{{ lt.buy_price | inr }}</td>
+          <td class="mono muted">{{ lt.buy_date }}</td>
+          <td class="t-right mono">{{ ('₹' ~ (lt.stop_price | inr)) if lt.stop_price else '–' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted small" style="margin:0">No open lots in <code>niveshak_swarm</code> (100% cash).</p>
+  {% endif %}
+</section>
+
+<section class="card" data-filter-root>
+  <div class="card-head">
+    <div>
+      <h2>Reviewer Decisions &amp; Full-BUY Attribution</h2>
+      <div class="card-sub">LLM Reviewer verdicts across selected trades and candidate-only BUY shadow pool</div>
+    </div>
+    <span class="muted small mono" data-filter-count>{{ decisions | length }} of {{ decisions | length }}</span>
+  </div>
+
+  {% set attr = scorecard.reviewer_attribution %}
+  <div class="kpi-grid" style="margin-bottom:14px">
+    <div class="kpi-card ok">
+      <div class="kpi-label">APPROVE / HALF</div>
+      <div class="kpi-value" style="font-size:20px">{{ attr.counts.APPROVE }} / {{ attr.counts.HALF }}</div>
+      <div class="kpi-foot">Selected: {{ attr.selected_counts.APPROVE }}A / {{ attr.selected_counts.HALF }}H</div>
+    </div>
+    <div class="kpi-card bad">
+      <div class="kpi-label">DELAY / VETO</div>
+      <div class="kpi-value" style="font-size:20px">{{ attr.counts.DELAY }} / {{ attr.counts.VETO }}</div>
+      <div class="kpi-foot">Candidate-only: {{ attr.shadow_counts.DELAY }}D / {{ attr.shadow_counts.VETO }}V</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Paired Veto Spread</div>
+      <div class="kpi-value" style="font-size:20px">{{ ('%+.2f pp' % attr.mean_veto_spread_pp) if attr.mean_veto_spread_pp is not none else '–' }}</div>
+      <div class="kpi-foot">{% if attr.mean_veto_spread_pp is not none %}Hit {{ attr.veto_hit_rate_pct }}% (n={{ attr.paired_vetoes }}){% else %}Awaiting closed pairs{% endif %}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Cohort Spread (A − V)</div>
+      <div class="kpi-value" style="font-size:20px">{{ ('%+.2f pp' % attr.approve_minus_veto_pp) if attr.approve_minus_veto_pp is not none else '–' }}</div>
+      <div class="kpi-foot">{% if attr.approve_minus_veto_pp is not none %}Hit {{ attr.cohort_veto_hit_rate_pct }}% (n={{ attr.cohort_vetoes }}){% else %}Awaiting cohort outcomes{% endif %}</div>
+    </div>
+  </div>
+
+  {% if decisions %}
+  <div class="toolbar">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input type="text" data-filter-search placeholder="Filter symbol, verdict, reason…">
+    </div>
+    <div class="filter-pills">
+      <button type="button" class="f-pill active" data-filter-group="verdict" data-filter-val="all">All</button>
+      <button type="button" class="f-pill" data-filter-group="verdict" data-filter-val="APPROVE">APPROVE</button>
+      <button type="button" class="f-pill" data-filter-group="verdict" data-filter-val="HALF">HALF</button>
+      <button type="button" class="f-pill" data-filter-group="verdict" data-filter-val="DELAY">DELAY</button>
+      <button type="button" class="f-pill" data-filter-group="verdict" data-filter-val="VETO">VETO</button>
+    </div>
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead><tr><th>Date</th><th>Symbol</th><th>Scope</th><th>Verdict</th><th>Replacement</th><th>Citations</th><th>Reason</th></tr></thead>
+      <tbody>
+        {% for d in decisions %}
+        {% set is_sel = d.selected and d.action_proposed != 'BUY_CANDIDATE' %}
+        <tr data-filter-item data-verdict="{{ d.verdict }}" data-search="{{ d.symbol }} {{ d.verdict }} {{ d.reason }} {{ d.replacement_symbol or '' }}">
+          <td class="mono muted">{{ d.as_of }}</td>
+          <td class="mono"><b>{{ d.symbol }}</b></td>
+          <td><span class="pill {{ 'ok' if is_sel else 'warn' }}">{{ 'selected' if is_sel else 'candidate' }}</span></td>
+          <td><span class="pill {{ 'ok' if d.verdict == 'APPROVE' else ('bad' if d.verdict == 'VETO' else 'warn') }}">{{ d.verdict }}</span></td>
+          <td class="mono">{{ d.replacement_symbol or '–' }}</td>
+          <td><code>{{ d.evidence_ids | join(', ') }}</code></td>
+          <td>{{ d.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div data-filter-empty class="empty-state" style="display:none">No decisions match your filter.</div>
+  </div>
+  {% else %}
+  <p class="muted small" style="margin:0">No Reviewer decisions yet.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Recent Orders &amp; Intents ({{ intents | length }})</h2>
+      <div class="card-sub">Execution log against MegaBull paper simulator</div>
+    </div>
+  </div>
+  {% if intents %}
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead><tr><th>ID</th><th>Session</th><th>Symbol</th><th>Action</th><th class="t-right">Qty</th><th class="t-right">Dec Px</th><th class="t-right">Fill Px</th><th>Status</th><th>Reason</th></tr></thead>
+      <tbody>
+        {% for i in intents %}
+        <tr>
+          <td class="mono muted">#{{ i.id }}</td>
+          <td class="mono muted">{{ i.target_session_date }}</td>
+          <td class="mono"><b>{{ i.symbol }}</b></td>
+          <td><span class="pill {{ 'ok' if i.action in ('BUY', 'ADD') else 'bad' }}">{{ i.action }}</span></td>
+          <td class="t-right mono">{{ i.qty }}</td>
+          <td class="t-right mono">₹{{ i.decision_price | inr }}</td>
+          <td class="t-right mono">{{ ('₹' ~ (i.fill_price | inr)) if i.fill_price else '–' }}</td>
+          <td><span class="pill {{ 'ok' if i.status == 'COMPLETE' else ('bad' if i.status in ('UNKNOWN','REJECTED') else 'warn') }}">{{ i.status }}</span></td>
+          <td class="muted">{{ i.reason or '–' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted small" style="margin:0">No order intents recorded yet.</p>
+  {% endif %}
+</section>
+
+{% if nav_history %}
+<section class="card">
+  <div class="card-head">
+    <h2>Daily NAV History (Latest {{ nav_history | length }})</h2>
+  </div>
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead><tr><th>Date</th><th class="t-right">Raw NAV</th><th class="t-right">Modelled Net NAV</th><th class="t-right">Cash</th><th class="t-right">Equity</th><th class="t-right">Daily DD</th></tr></thead>
+      <tbody>
+        {% for r in nav_history %}
+        <tr>
+          <td class="mono muted">{{ r.as_of }}</td>
+          <td class="t-right mono">₹{{ r.raw_nav | inr }}</td>
+          <td class="t-right mono"><b>₹{{ r.modelled_nav | inr }}</b></td>
+          <td class="t-right mono">₹{{ r.cash | inr }}</td>
+          <td class="t-right mono">₹{{ r.equity_value | inr }}</td>
+          <td class="t-right mono">{{ '%.2f' % r.daily_drawdown_pct }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

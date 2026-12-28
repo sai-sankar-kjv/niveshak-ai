@@ -1,0 +1,12 @@
+/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+/data/
+/reports/
+/agent-handoff/
+/.env
+/portfolio.yaml
+benchmarks/results/backtest_log.txt
+

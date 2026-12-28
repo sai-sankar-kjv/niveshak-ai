@@ -1,0 +1,372 @@
+{
+  "symbol": "TCS",
+  "name": "Tata Consultancy Services Ltd.",
+  "industry": "Information Technology",
+  "as_of": "2026-12-22",
+  "price": 2533.0,
+  "rating": "ACCUMULATE ON DIPS",
+  "composite_score": 76.4,
+  "score_components": {
+    "technical": 70.9,
+    "fundamental": 84.0,
+    "macro_news": 72.0
+  },
+  "confidence": "high",
+  "thesis": [
+    "Composite score 76.4/100 (fundamental 84.0, technical 70.9, macro/news 72.0).",
+    "ROE 51.8% (5y avg 49.0%), ROCE 63.0%",
+    "3y CAGR: sales 5.8%, profit 5.3%, EPS 5.7%; last quarter (Sep 2026) profit YoY 14.9%",
+    "Stage 1->2 (early recovery: above both MAs, 200-DMA not yet rising)",
+    "market regime: bull (Nifty 500 above rising 200-DMA)"
+  ],
+  "bull_case": [
+    "ROE 51.8% (5y avg 49.0%), ROCE 63.0%",
+    "Mansfield RS vs Nifty 500: +0.7 (outperforming)"
+  ],
+  "bear_case": [
+    "USD/INR -3.1% over 3m: headwind"
+  ],
+  "entry_zone": [
+    2489.73,
+    2533.0
+  ],
+  "target_zone": [
+    3269.78,
+    4597.9
+  ],
+  "invalidation_price": 2327.31,
+  "invalidation_rule": "weekly close below 200-DMA",
+  "reward_risk": 3.58,
+  "horizon_months": [
+    17,
+    24
+  ],
+  "position": {
+    "qty": 39,
+    "amount": 98787.0,
+    "pct_capital": 9.88,
+    "risk_amount": 8021.91,
+    "note": "build in 2-3 tranches on dips into entry zone; capped at 10% of capital"
+  },
+  "tax": [
+    {
+      "label": "Exit at target in ~12 months (STCG)",
+      "holding_days": 365,
+      "gross_gain": 28734.42,
+      "tax": 5962.64,
+      "costs": 294.2,
+      "net_gain": 22477.58,
+      "net_return_pct": 22.75
+    },
+    {
+      "label": "Exit at target after 366 days (LTCG)",
+      "holding_days": 366,
+      "gross_gain": 28734.42,
+      "tax": 0.0,
+      "costs": 294.2,
+      "net_gain": 28440.22,
+      "net_return_pct": 28.79
+    }
+  ],
+  "tax_advice": "Expected horizon exceeds 12 months, so gains would normally be LTCG (12.5% above the exemption). An early exit before day 366 would cost about Rs 5,963 more in tax.",
+  "gates": [
+    {
+      "name": "Promoter pledge",
+      "passed": true,
+      "detail": "0.0% of promoter holding pledged (max 20%)",
+      "effect": "veto"
+    },
+    {
+      "name": "Operating cash flow",
+      "passed": true,
+      "detail": "cumulative 3y OCF Rs 145340.0 Cr",
+      "effect": "veto"
+    },
+    {
+      "name": "Leverage",
+      "passed": true,
+      "detail": "debt/equity 0.1 (max 1.5)",
+      "effect": "veto"
+    },
+    {
+      "name": "Interest cover",
+      "passed": true,
+      "detail": "53.0x (min 2x)",
+      "effect": "veto"
+    },
+    {
+      "name": "Adverse regulatory/auditor events (90d)",
+      "passed": true,
+      "detail": "none detected",
+      "effect": "veto"
+    },
+    {
+      "name": "Trend (not Stage 4)",
+      "passed": true,
+      "detail": "Stage 1",
+      "effect": "cap_watchlist"
+    },
+    {
+      "name": "Liquidity",
+      "passed": true,
+      "detail": "20-day avg traded value Rs 985.27 Cr (min 2)",
+      "effect": "cap_watchlist"
+    }
+  ],
+  "monitoring_triggers": [
+    "Weekly close below 2327.31 invalidates the thesis (weekly close below 200-DMA).",
+    "Approach to 3269.78: review valuation and trail the stop.",
+    "Next quarterly result: profit YoY turning negative would downgrade the view.",
+    "Any increase in promoter pledge or adverse auditor/regulatory filing."
+  ],
+  "agent_reports": {
+    "fundamental": {
+      "agent": "fundamental",
+      "stance": "bullish",
+      "summary": "Deterministic fundamental score 84.0/100. ROE 51.8% (5y avg 49.0%), ROCE 63.0%",
+      "key_points": [
+        "ROE 51.8% (5y avg 49.0%), ROCE 63.0%",
+        "3y CAGR: sales 5.8%, profit 5.3%, EPS 5.7%; last quarter (Sep 2026) profit YoY 14.9%",
+        "P/E 16.7 vs 5y median 28.8 (percentile 11.0)",
+        "promoter holding 71.77% (4q change 0.0 pp), pledged 0.0%",
+        "D/E 0.1, interest cover 53.0, OCF/PAT 3y 1.01"
+      ],
+      "risks": [],
+      "score_adjustment": 0.0,
+      "adjustment_reason": "",
+      "llm_used": false,
+      "warnings": []
+    },
+    "macro_news": {
+      "agent": "macro_news",
+      "stance": "bullish",
+      "summary": "Deterministic macro_news score 72.0/100. market regime: bull (Nifty 500 above rising 200-DMA)",
+      "key_points": [
+        "market regime: bull (Nifty 500 above rising 200-DMA)",
+        "sector index vs Nifty 500: 3m 9.4 pp, 6m 16.7 pp, 12m -15.0 pp",
+        "RBI repo 6.0% (calibrated tightening), CPI 6.17% (Nov 2026), IIP 13.2% (Oct 2026)",
+        "USD/INR -3.1% over 3m: headwind"
+      ],
+      "risks": [],
+      "score_adjustment": 0.0,
+      "adjustment_reason": "",
+      "llm_used": false,
+      "warnings": []
+    },
+    "technical": {
+      "agent": "technical",
+      "stance": "bullish",
+      "summary": "Deterministic technical score 70.9/100. Stage 1->2 (early recovery: above both MAs, 200-DMA not yet rising)",
+      "key_points": [
+        "Stage 1->2 (early recovery: above both MAs, 200-DMA not yet rising)",
+        "price 2533.00 vs 50-DMA 2489.73 (+1.7%) and 200-DMA 2327.31; 200-DMA slope -0.90%/month",
+        "weekly RSI 56.0; monthly RSI 45.5",
+        "22.5% below 52-week high 3269.78",
+        "early recovery: start with partial size near 50-DMA; add once the 200-DMA turns up",
+        "Mansfield RS vs Nifty 500: +0.7 (outperforming)"
+      ],
+      "risks": [],
+      "score_adjustment": 0.0,
+      "adjustment_reason": "",
+      "llm_used": false,
+      "warnings": []
+    }
+  },
+  "facts": {
+    "technical": {
+      "dimension": "technical",
+      "score": 70.9,
+      "score_breakdown": {
+        "trend_stage": 22.0,
+        "relative_strength": 12.9,
+        "momentum_rsi": 20.0,
+        "near_52w_high": 6.0,
+        "entry_quality": 10.0
+      },
+      "metrics": {
+        "price": 2533.0,
+        "price_date": "2026-12-22",
+        "sma50": 2489.73,
+        "sma200": 2327.31,
+        "sma200_slope_pct_month": -0.9,
+        "trend_stage": 1,
+        "rsi_weekly": 56.0,
+        "rsi_monthly": 45.5,
+        "atr_weekly": 155.34,
+        "atr_weekly_pct": 6.13,
+        "high_52w": 3269.78,
+        "low_52w": 1955.62,
+        "pct_below_52w_high": 22.5,
+        "pct_above_sma50": 1.7,
+        "mansfield_rs": 0.7,
+        "rel_return_3m_pp": 16.8,
+        "rel_return_6m_pp": 17.7,
+        "rel_return_12m_pp": -18.2,
+        "return_12m_pct": -18.0,
+        "swing_low_weekly": 2317.0,
+        "prior_26w_high": 2743.0,
+        "weekly_volume_ratio": 0.24,
+        "breakout": false,
+        "base_range_10w_pct": 25.0,
+        "avg_traded_value_cr_20d": 985.27,
+        "entry_zone": [
+          2489.73,
+          2533.0
+        ],
+        "entry_note": "early recovery: start with partial size near 50-DMA; add once the 200-DMA turns up",
+        "resistance_levels": [
+          2743.0,
+          3269.78
+        ],
+        "target_note": "partial re-rating fair value 3632-4598 (P/E 22.8-28.8 x forward EPS 159.6); overhead resistance at 2743, 3270"
+      },
+      "signals": [
+        "Stage 1->2 (early recovery: above both MAs, 200-DMA not yet rising)",
+        "price 2533.00 vs 50-DMA 2489.73 (+1.7%) and 200-DMA 2327.31; 200-DMA slope -0.90%/month",
+        "weekly RSI 56.0; monthly RSI 45.5",
+        "22.5% below 52-week high 3269.78",
+        "early recovery: start with partial size near 50-DMA; add once the 200-DMA turns up",
+        "Mansfield RS vs Nifty 500: +0.7 (outperforming)"
+      ],
+      "red_flags": [],
+      "data_gaps": []
+    },
+    "fundamental": {
+      "dimension": "fundamental",
+      "score": 84.0,
+      "score_breakdown": {
+        "quality_roe": 15.0,
+        "quality_roce": 10.0,
+        "quality_cash": 5.0,
+        "growth_eps_3y": 5.0,
+        "growth_sales_3y": 3.0,
+        "growth_recent_q": 7.0,
+        "balance_sheet": 15.0,
+        "valuation": 15.0,
+        "ownership_trend": 4.0,
+        "pledge": 5.0
+      },
+      "metrics": {
+        "basis": "consolidated",
+        "market_cap_cr": 915467.0,
+        "price": 2530.0,
+        "pe": 16.7,
+        "pb": 7.69,
+        "roe_pct": 51.8,
+        "roce_pct": 63.0,
+        "dividend_yield_pct": 2.54,
+        "sales_cagr_3y": 5.8,
+        "sales_cagr_5y": 10.2,
+        "profit_cagr_3y": 5.3,
+        "profit_cagr_5y": 8.7,
+        "eps_cagr_3y": 5.7,
+        "eps_cagr_5y": 9.2,
+        "last_quarter": "Sep 2026",
+        "sales_yoy_last_q": 11.2,
+        "profit_yoy_last_q": 14.9,
+        "positive_profit_yoy_quarters_of_4": 3,
+        "roe_5y_avg_pct": 49.0,
+        "eps_ttm": 151.04,
+        "median_pe_5y": 28.8,
+        "pe_p25_5y": 22.8,
+        "pe_p75_5y": 31.1,
+        "pe_percentile_5y": 11.0,
+        "peg": 2.93,
+        "debt_to_equity": 0.1,
+        "debt_free": false,
+        "interest_cover": 53.0,
+        "ocf_3y_cr": 145340.0,
+        "ocf_to_pat_3y": 1.01,
+        "fcf_3y_cr": 134695.0,
+        "promoter_pct": 71.77,
+        "promoter_change_4q_pp": 0.0,
+        "fii_pct": 9.01,
+        "fii_change_4q_pp": -1.32,
+        "dii_pct": 13.57,
+        "dii_change_4q_pp": 0.93,
+        "promoter_pledged_pct": 0.0,
+        "pe_vs_median": 0.58,
+        "screener_pros": [
+          "Company has a good return on equity (ROE) track record: 3 Years ROE 51.9%",
+          "Company has been maintaining a healthy dividend payout of 77.5%"
+        ],
+        "screener_cons": [
+          "Stock is trading at 7.60 times its book value",
+          "The company has delivered a poor sales growth of 10.2% over past five years."
+        ],
+        "is_financial": false
+      },
+      "signals": [
+        "ROE 51.8% (5y avg 49.0%), ROCE 63.0%",
+        "3y CAGR: sales 5.8%, profit 5.3%, EPS 5.7%; last quarter (Sep 2026) profit YoY 14.9%",
+        "P/E 16.7 vs 5y median 28.8 (percentile 11.0)",
+        "promoter holding 71.77% (4q change 0.0 pp), pledged 0.0%",
+        "D/E 0.1, interest cover 53.0, OCF/PAT 3y 1.01"
+      ],
+      "red_flags": [],
+      "data_gaps": []
+    },
+    "macro_news": {
+      "dimension": "macro_news",
+      "score": 72.0,
+      "score_breakdown": {
+        "sector_momentum": 35.0,
+        "market_regime": 15.0,
+        "macro_fit": 7.0,
+        "events_news": 15.0
+      },
+      "metrics": {
+        "industry": "Information Technology",
+        "sector_rel_3m_pp": 9.4,
+        "sector_rel_6m_pp": 16.7,
+        "sector_rel_12m_pp": -15.0,
+        "market_regime": "bull (Nifty 500 above rising 200-DMA)",
+        "cpi_inflation_pct": 6.17,
+        "cpi_period": "Nov 2026",
+        "iip_growth_pct": 13.2,
+        "iip_period": "Oct 2026",
+        "rbi_repo_rate_pct": 6.0,
+        "rbi_stance": "calibrated tightening",
+        "rbi_last_mpc_date": "2026-12-04",
+        "rbi_last_change_bps": 50,
+        "usdinr_3m_change_pct": -3.1,
+        "brent_3m_change_pct": -13.0,
+        "india_vix": 13.4,
+        "material_events_90d": 0,
+        "event_impact_sum": 0,
+        "news_impact_sum": 0,
+        "adverse_events": [],
+        "headline_count": 10
+      },
+      "signals": [
+        "market regime: bull (Nifty 500 above rising 200-DMA)",
+        "sector index vs Nifty 500: 3m 9.4 pp, 6m 16.7 pp, 12m -15.0 pp",
+        "RBI repo 6.0% (calibrated tightening), CPI 6.17% (Nov 2026), IIP 13.2% (Oct 2026)",
+        "USD/INR -3.1% over 3m: headwind"
+      ],
+      "red_flags": [],
+      "data_gaps": []
+    }
+  },
+  "events": [],
+  "data_provenance": [
+    "prices: yfinance:NSE, as of 2026-12-22",
+    "benchmark: yfinance, as of 2026-12-22",
+    "fundamentals: screener:consolidated, as of 2026-09-30",
+    "pledge: nse_pledge, as of 2026-09-30",
+    "announcements: nse_announcements",
+    "news: bing_news",
+    "macro: mospi",
+    "sector_index: yfinance, as of 2026-12-22",
+    "proxy_usdinr: yfinance, as of 2026-12-22",
+    "proxy_brent: yfinance, as of 2026-12-22",
+    "proxy_india_vix: yfinance, as of 2026-12-22",
+    "shareholding: nse_shareholding, as of 2026-09-30"
+  ],
+  "warnings": [
+    "LLM not used: GitHub Copilot not logged in (run `niveshak login`)",
+    "rating: score qualifies for BUY but trend is not Stage 2"
+  ],
+  "llm_models": [],
+  "disclaimer": "Research output generated by an automated system for educational purposes. Not investment advice; the author is not a SEBI-registered investment adviser. Verify all data and consult a registered adviser before investing. Tax figures are estimates."
+}

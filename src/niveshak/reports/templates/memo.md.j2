@@ -1,0 +1,207 @@
+{% set needs_rev, badge_label, _ = review_badge(m) %}# {{ m.symbol }} — {{ m.name or "" }} · **{{ badge_label }}**
+
+*{{ m.industry or "Industry n/a" }} · as of {{ m.as_of }} · price Rs {{ m.price | inr }} · composite {{ m.composite_score }}/100 · confidence {{ m.confidence }}*
+
+| Component | Score |
+|---|---|
+{% for k, v in m.score_components.items() %}
+| {{ k | replace("_", " ") | title }} | {{ v }} |
+{% endfor %}
+
+{% if m.human_review %}
+> ⚠️ **Human review requested:** {{ m.human_review }}
+
+{% endif %}
+{% if m.what_changed %}
+## What changed since the last memo
+{% for c in m.what_changed %}
+- {{ c }}
+{% endfor %}
+
+{% endif %}
+## Trade plan ({{ m.horizon_months[0] }}–{{ m.horizon_months[1] }}m rule horizon; positional)
+| | |
+|---|---|
+| Entry zone | {% if m.entry_zone %}Rs {{ m.entry_zone[0] | inr }} – {{ m.entry_zone[1] | inr }}{% else %}No fresh entry{% endif %} |
+| Target zone | {% if m.target_zone %}Rs {{ m.target_zone[0] | inr }} – {{ m.target_zone[1] | inr }}{% else %}–{% endif %}{% if m.facts.technical.metrics.get("target_note") %} ({{ m.facts.technical.metrics.get("target_note") }}){% endif %} |
+| Invalidation | Rs {{ m.invalidation_price | inr }} ({{ m.invalidation_rule }}) |
+| Reward : risk | {{ m.reward_risk if m.reward_risk is not none else "–" }} |
+| Horizon | {{ m.horizon_months[0] }}–{{ m.horizon_months[1] }} months |
+{% if m.position %}
+| Position | {{ m.position.qty }} shares ≈ Rs {{ m.position.amount | inr(0) }} ({{ m.position.pct_capital }}% of capital), risk Rs {{ m.position.risk_amount | inr(0) }}{% if m.position.note %} — {{ m.position.note }}{% endif %} |
+{% else %}
+| Position | None (rating does not support a new position) |
+{% endif %}
+{% set tg = tranche_guidance(m) %}
+{% if tg %}
+| Tranche plan | {{ tg }} |
+{% endif %}
+{% set ah = asm_risk_headsup(m) %}
+{% if ah %}
+| Heads-up | {{ ah }} |
+{% endif %}
+
+## Thesis
+{% for t in m.thesis %}
+- {{ t }}
+{% endfor %}
+
+**Bull case**
+{% for t in m.bull_case %}
+- {{ t }}
+{% endfor %}
+
+**Bear case**
+{% for t in m.bear_case %}
+- {{ t }}
+{% endfor %}
+
+{% if m.research.get("findings") %}
+## Research findings (evidence-cited, verified)
+{% for f in m.research.findings %}
+- **{{ f.type }} / {{ f.direction }} / {{ f.materiality }}:** {{ f.claim }} `{{ f.evidence_ids | join(", ") }}`
+{% endfor %}
+{% if m.research.get("open_questions") %}
+
+*Open questions:* {{ m.research.open_questions | join("; ") }}
+{% endif %}
+{% if m.research.get("rejected") %}
+
+*{{ m.research.rejected | length }} finding(s) rejected by verification.*
+{% endif %}
+
+{% endif %}
+{% if m.debate.get("judge") %}
+## Bull vs bear
+**Bull**
+{% for a in m.debate.bull %}
+- {{ a.point }} `{{ a.evidence_ids | join(", ") }}`{% if a.assumption %} *(assumes: {{ a.assumption }})*{% endif %}
+
+{% endfor %}
+**Bear**
+{% for a in m.debate.bear %}
+- {{ a.point }} `{{ a.evidence_ids | join(", ") }}`{% if a.assumption %} *(assumes: {{ a.assumption }})*{% endif %}
+
+{% endfor %}
+**Judge:** {{ m.debate.judge.stronger_side }} side stronger · thesis robustness **{{ m.debate.judge.thesis_robustness }}**
+- *Swing factor:* {{ m.debate.judge.swing_factor }}
+- *Would change my mind:* {{ m.debate.judge.what_would_change_mind | join("; ") }}
+{% if m.debate.judge.key_disagreements %}- *Key disagreements:* {{ m.debate.judge.key_disagreements | join("; ") }}{% endif %}
+
+
+{% endif %}
+{% if m.valuation and not m.valuation.get("unavailable") %}
+## Valuation (deterministic {{ m.valuation.assumptions.years }}-year FCFE model; assumptions shown)
+{% if m.valuation.reverse_dcf_implied_growth_pct is not none %}
+- **What the price implies (reverse DCF):** {{ m.valuation.reverse_dcf_implied_growth_pct }}% a year EPS growth for {{ m.valuation.assumptions.years }} years vs {{ m.valuation.historical_growth_pct }}% historical (mean of 3y sales & EPS CAGR) → **{{ m.valuation.market_expectation }}**
+{% else %}
+- **What the price implies (reverse DCF):** {{ m.valuation.get("reverse_dcf_note") or "outside model range (>60%/yr)" }}
+{% endif %}
+- **Historical-growth DCF:** Rs {{ m.valuation.base_fair_value | inr }} ({{ m.valuation.base_upside_pct }}% vs price, {{ m.valuation.assumptions.base_growth_pct }}% stage-1 growth; high-multiple growth stocks often value well below market P/E on a 10y DCF); Monte Carlo P10/P50/P90 Rs {{ m.valuation.monte_carlo.get("p10") | inr }} / {{ m.valuation.monte_carlo.get("p50") | inr }} / {{ m.valuation.monte_carlo.get("p90") | inr }}
+- *Assumptions:* cost of equity {{ m.valuation.assumptions.cost_of_equity_pct }}% (G-sec {{ m.valuation.assumptions.risk_free_pct }}% + beta {{ m.valuation.assumptions.beta_3y_weekly_vs_nifty500 }} × ERP {{ m.valuation.assumptions.equity_risk_premium_pct }}%), ROE {{ m.valuation.assumptions.roe_used_pct }}% (5y avg), terminal growth {{ m.valuation.assumptions.terminal_growth_pct }}%
+
+{% endif %}
+{% if m.peers and m.peers.get("metrics") %}
+## Peers ({{ peer_group_label(m) }})
+{{ m.peers.peers | join(", ") }}
+
+| Metric | Company | Peer median |
+|---|---|---|
+{% for k, v in m.peers.metrics.items() %}
+| {{ k }} | {{ v.own | fmt }}{% if v.get("own_period") %} ({{ v.own_period }}){% endif %} | {{ v.peer_median | fmt }} |
+{% endfor %}
+
+{% endif %}
+## Gates
+| Gate | Result | Detail |
+|---|---|---|
+{% for g in m.gates %}
+| {{ g.name }} | {{ "✅ pass" if g.passed else ("❌ veto" if g.effect == "veto" else ("⚠️ risk flag (halves size)" if g.effect == "flag" else "⚠️ caps at WATCHLIST")) }} | {{ g.detail }} |
+{% endfor %}
+
+{% if m.tax or m.tax_advice %}
+## Tax (listed equity, STT paid; estimates)
+{% if m.tax %}
+| Scenario | Days | Gross gain | Tax | STT + costs | Net gain | Net return |
+|---|---|---|---|---|---|---|
+{% for s in m.tax %}
+| {{ s.label }} | {{ s.holding_days }} | {{ s.gross_gain | inr(0) }} | {{ s.tax | inr(0) }} | {{ s.costs | inr(0) }} | {{ s.net_gain | inr(0) }} | {{ s.net_return_pct }}% |
+{% endfor %}
+{% endif %}
+
+{{ m.tax_advice }}
+{% endif %}
+
+## Agent reports
+{% for name, r in m.agent_reports.items() %}
+### {{ name | replace("_", " ") | title }} — {{ r.stance.value }}{% if r.llm_used %} (LLM{% if r.score_adjustment %}, base {{ m.facts[name].score }} {{ "%+g" | format(r.score_adjustment) }} = {{ m.score_components[name] }}{% else %}, score {{ m.facts[name].score }}{% endif %}){% else %} (deterministic, score {{ m.facts[name].score }}){% endif %}
+
+{{ r.summary }}
+
+{% for p in r.key_points %}
+- {{ p }}
+{% endfor %}
+{% if r.risks %}
+*Risks:* {{ r.risks | join("; ") }}
+{% endif %}
+{% if r.adjustment_reason %}
+*Adjustment:* {{ r.adjustment_reason }}
+{% endif %}
+
+{% endfor %}
+## Key metrics
+{% for dim, keys in KEY_METRICS.items() %}
+- **{{ dim | replace("_", " ") | title }}** (score {{ m.facts[dim].score }}) —
+{% for k in keys if m.facts[dim].metrics.get(k) is not none %}{{ k }}: {{ m.facts[dim].metrics[k] | fmt }}{{ "; " if not loop.last }}{% endfor %}
+
+{% endfor %}
+## Evidence for this rating
+{% set bt = m.evidence.get("backtest") %}{% set lv = m.evidence.get("live") %}
+{% if bt %}
+- **Backtest** ({{ m.evidence.get("backtest_method") }}, holdout {{ m.evidence.get("backtest_period") }}): {{ m.rating.value }} → mean 6-month excess vs Nifty 500 {{ bt.holdout_excess_6m.get("mean") }} pp, hit rate {{ bt.holdout_excess_6m.get("hit_rate_pct") }}% (n = {{ bt.holdout_excess_6m.get("n") }}); per-date spread vs universe {{ bt.holdout_spread_vs_universe_6m.get("mean_pp") }} pp (t = {{ bt.holdout_spread_vs_universe_6m.get("t_stat") }}{% if bt.holdout_spread_vs_universe_6m.get("nw_t_stat_lag1") is not none %}; Newey-West HAC t = {{ bt.holdout_spread_vs_universe_6m.get("nw_t_stat_lag1") }} for overlapping 6m windows{% endif %}).
+{% else %}
+- **Backtest:** no calibration available for this rating.
+{% endif %}
+{% if lv %}
+- **Live paper record (all {{ m.rating.value }} signals, current rules):** {{ lv.signals }} signals, {{ lv.closed }} closed{% if lv.closed %}; closed mean excess {{ lv.closed_mean_excess_pct }} pp, hit rate {{ lv.closed_hit_rate_pct }}%{% else %} (no outcomes yet){% endif %}.
+{% else %}
+- **Live paper record:** none yet for this rating.
+{% endif %}
+{% if m.evidence.get("previous_signal") %}
+- **Previous signal:** {{ m.evidence.previous_signal.rating }} on {{ m.evidence.previous_signal.as_of }}.
+{% endif %}
+
+## Monitoring triggers
+{% for t in m.monitoring_triggers %}
+- {{ t }}
+{% endfor %}
+
+{% if m.events %}
+## Material events & headlines
+{% for e in m.events %}
+- [{{ "%+d" | format(e.impact or 0) }}] {{ e.published.date() if e.published else "" }} {{ e.title }}
+{% endfor %}
+{% endif %}
+
+{% if m.evidence_index %}
+## Evidence index
+{% for i, e in m.evidence_index.items() %}{% set eu = e.url | safe_url %}
+- `{{ i }}`: {{ e.text }}{% if e.source or e.as_of %} *({{ e.source }}{% if e.as_of %}, {{ e.as_of }}{% endif %})*{% endif %}{% if eu %} ([source]({{ eu }})){% endif %}
+
+{% endfor %}
+{% endif %}
+## Data provenance
+{% for p in m.data_provenance %}
+- {{ p }}
+{% endfor %}
+{% if m.warnings %}
+
+**Warnings**
+{% for w in m.warnings %}
+- {{ w }}
+{% endfor %}
+{% endif %}
+
+*LLM models: {{ m.llm_models | join(", ") if m.llm_models else "none (deterministic mode)" }}*
+
+> {{ m.disclaimer }}

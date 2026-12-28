@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+{% block topbar_title %}Analyse &amp; Research Reports{% endblock %}
+{% block topbar_sub %}Multi-agent NSE/BSE equity research · Fundamental, Technical, Macro, Research &amp; Debate{% endblock %}
+{% block content %}
+
+<section class="kpi-grid">
+  <div class="kpi-card accent">
+    <div class="kpi-top">
+      <span class="kpi-label">Recent Reports</span>
+      <span class="pill info">{{ reports | length }} loaded</span>
+    </div>
+    <div class="kpi-value">{{ reports | length }}</div>
+    {% set total_r = (reports | length) or 1 %}
+    <div class="stack-bar" title="BUY: {{ rating_counts.BUY }} · ACCUMULATE: {{ rating_counts.ACCUMULATE }} · WATCHLIST: {{ rating_counts.WATCHLIST }} · AVOID: {{ rating_counts.AVOID }}">
+      {% if rating_counts.BUY %}<span style="width:{{ (rating_counts.BUY / total_r * 100) | round(1) }}%;background:var(--pos)"></span>{% endif %}
+      {% if rating_counts.ACCUMULATE %}<span style="width:{{ (rating_counts.ACCUMULATE / total_r * 100) | round(1) }}%;background:#22c55e"></span>{% endif %}
+      {% if rating_counts.WATCHLIST %}<span style="width:{{ (rating_counts.WATCHLIST / total_r * 100) | round(1) }}%;background:var(--warn)"></span>{% endif %}
+      {% if rating_counts.AVOID %}<span style="width:{{ (rating_counts.AVOID / total_r * 100) | round(1) }}%;background:var(--neg)"></span>{% endif %}
+    </div>
+    <div class="kpi-foot">
+      <span class="pos">{{ rating_counts.BUY }} BUY</span>{% if rating_counts.ACCUMULATE %} · <span class="pos">{{ rating_counts.ACCUMULATE }} ACC</span>{% endif %} ·
+      <span>{{ rating_counts.WATCHLIST }} WATCH</span> ·
+      <span class="neg">{{ rating_counts.AVOID }} AVOID</span>
+    </div>
+  </div>
+
+  <div class="kpi-card {{ 'ok' if top_pick and top_pick.rating == 'BUY' else 'accent' }}">
+    <div class="kpi-top">
+      <span class="kpi-label">Top Rated Signal</span>
+      {% if top_pick %}<span class="pill {{ 'ok' if top_pick.rating == 'BUY' and not top_pick.needs_review else ('warn' if top_pick.needs_review or top_pick.rating in ('WATCHLIST', 'ACCUMULATE', 'ACCUMULATE ON DIPS') else 'bad') }}">{{ top_pick.badge_label }}</span>{% endif %}
+    </div>
+    {% if top_pick %}
+    <div class="kpi-value">
+      <a href="/reports/{{ top_pick.date }}/{{ top_pick.symbol }}" style="color:inherit;text-decoration:none">{{ top_pick.symbol }}</a>
+    </div>
+    <div class="kpi-foot">
+      Score <b>{{ top_pick.score }}/100</b> · ₹{{ top_pick.price | inr }} · {{ top_pick.date }}
+    </div>
+    {% else %}
+    <div class="kpi-value">–</div>
+    <div class="kpi-foot">Run an analysis to populate</div>
+    {% endif %}
+  </div>
+
+  <div class="kpi-card">
+    <div class="kpi-top">
+      <span class="kpi-label">Mean Composite Score</span>
+    </div>
+    <div class="kpi-value">{{ avg_score if avg_score is not none else '–' }}<span class="small muted" style="font-weight:500">{% if avg_score is not none %}/100{% endif %}</span></div>
+    <div class="kpi-foot">Across latest {{ reports | length }} memos</div>
+  </div>
+
+  <div class="kpi-card {{ 'ok' if llm_ok else 'warn' }}">
+    <div class="kpi-top">
+      <span class="kpi-label">Agent Engine</span>
+      <span class="dot {{ 'ok' if llm_ok else 'warn' }}"></span>
+    </div>
+    <div class="kpi-value" style="font-size:20px">{{ 'LLM Ready' if llm_ok else 'Deterministic' }}</div>
+    <div class="kpi-foot">
+      {% if llm_ok %}Multi-agent research &amp; debate enabled{% else %}{{ llm_why }}{% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Run equity analysis</h2>
+      <div class="card-sub">Queue up to 10 NSE symbols sequentially through LangGraph analysts, evidence research, bull/bear debate, and risk sizing.</div>
+    </div>
+    <span class="pill neutral">Max 10 symbols / batch</span>
+  </div>
+  <form class="run-grid" hx-post="/run" hx-target="#jobs" hx-swap="afterbegin" hx-indicator="#run-spinner">
+    <div class="field">
+      <label for="symbols-input">NSE Symbols (comma or space separated)</label>
+      <input id="symbols-input" name="symbols" placeholder="e.g. RELIANCE, TCS, LAURUSLABS" required autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="capital-input">Capital (₹)</label>
+      <input id="capital-input" name="capital" type="number" value="{{ capital|int }}" step="10000">
+    </div>
+    <div class="field">
+      <label for="llm-select">Analysis Mode</label>
+      <select id="llm-select" name="use_llm"{% if not llm_ok %} disabled title="{{ llm_why }}"{% endif %}>
+        {% if llm_ok %}<option value="true" selected>LLM + Research &amp; Debate</option>{% endif %}
+        <option value="false">Deterministic (fast, no LLM)</option>
+      </select>
+    </div>
+    <button type="submit" class="btn btn-primary" style="height:38px">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+      Analyse
+      <span id="run-spinner" class="htmx-indicator pulse-dot" style="background:#fff"></span>
+    </button>
+  </form>
+  {% if not llm_ok %}<p class="small muted" style="margin:8px 0 0">LLM agents unavailable: {{ llm_why }}. Reports use deterministic templates.</p>{% endif %}
+
+  {% if quick_symbols %}
+  <div class="chip-bar">
+    <span class="chip-label">Quick add:</span>
+    {% for s in quick_symbols %}
+    <button type="button" class="sym-chip" data-symbol="{{ s }}">+ {{ s }}</button>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<section class="card" id="runs-section">
+  <div class="card-head">
+    <div>
+      <h2>Live pipeline runs</h2>
+      <div class="card-sub">Auto-refreshes every second while queued or running.</div>
+    </div>
+    {% if active_jobs %}<span class="pill info"><span class="pulse-dot"></span> {{ active_jobs }} active</span>{% endif %}
+  </div>
+  <div id="jobs">
+    {% for jid, job in jobs %}{% include "_job.html" %}{% else %}
+    <div class="muted small" style="padding:6px 2px">No active or recent runs in this server session. Submit a symbol above to watch the 10-step agent pipeline live.</div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card" data-filter-root>
+  <div class="card-head">
+    <div>
+      <h2>Research reports</h2>
+      <div class="card-sub">Click any column header to sort, or filter by rating and mode.</div>
+    </div>
+    <span class="muted small mono" data-filter-count>{{ reports | length }} of {{ reports | length }}</span>
+  </div>
+
+  <div class="toolbar">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input type="text" data-filter-search placeholder="Filter symbol, company, industry…">
+    </div>
+    <div class="filter-pills">
+      <button type="button" class="f-pill active" data-filter-group="rating" data-filter-val="all">All</button>
+      <button type="button" class="f-pill" data-filter-group="rating" data-filter-val="BUY">BUY ({{ rating_counts.BUY }})</button>
+      <button type="button" class="f-pill" data-filter-group="rating" data-filter-val="WATCHLIST">WATCHLIST ({{ rating_counts.WATCHLIST }})</button>
+      <button type="button" class="f-pill" data-filter-group="rating" data-filter-val="AVOID">AVOID ({{ rating_counts.AVOID }})</button>
+      <button type="button" class="f-pill" data-filter-group="rating" data-filter-val="REVIEW">Needs Review</button>
+    </div>
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th data-sort="str" data-sort-dir="desc">Date</th>
+          <th data-sort="str">Symbol &amp; Company</th>
+          <th data-sort="str">Rating</th>
+          <th data-sort="num">Composite Score</th>
+          <th>F / T / M</th>
+          <th data-sort="num" class="t-right">Price</th>
+          <th data-sort="str">Mode</th>
+          <th class="t-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in reports %}
+        {% set tone = 'ok' if r.rating == 'BUY' and not r.needs_review else ('bad' if r.rating == 'AVOID' else 'warn') %}
+        <tr data-filter-item
+            data-rating="{{ r.rating }}{{ '|REVIEW' if r.needs_review else '' }}"
+            data-mode="{{ 'llm' if r.llm else 'deterministic' }}"
+            data-search="{{ r.symbol }} {{ r.name }} {{ r.industry }} {{ r.date }} {{ r.badge_label }}">
+          <td class="mono small muted nowrap" data-val="{{ r.date }}">{{ r.date }}</td>
+          <td data-val="{{ r.symbol }}">
+            <a class="sym-link" href="/reports/{{ r.date }}/{{ r.symbol }}">{{ r.symbol }}</a>
+            <span class="sub-text">{{ r.name or '' }}{% if r.industry %} · {{ r.industry }}{% endif %}</span>
+          </td>
+          <td data-val="{{ r.badge_label }}">
+            <span class="pill {{ tone }}">{{ r.badge_label }}</span>
+          </td>
+          <td data-val="{{ r.score }}">
+            <div class="score-cell">
+              <div class="score-bar {{ tone }}"><span style="width:{{ [r.score, 100] | min }}%"></span></div>
+              <span class="score-num">{{ r.score }}</span>
+            </div>
+          </td>
+          <td>
+            <div class="pillars" title="Fundamental / Technical / Macro & News">
+              <span class="pillar-tag">F {{ (r.scores.fundamental | round(0) | int) if r.scores.fundamental is not none else '–' }}</span>
+              <span class="pillar-tag">T {{ (r.scores.technical | round(0) | int) if r.scores.technical is not none else '–' }}</span>
+              <span class="pillar-tag">M {{ (r.scores.macro_news | round(0) | int) if r.scores.macro_news is not none else '–' }}</span>
+            </div>
+          </td>
+          <td class="t-right mono num nowrap" data-val="{{ r.price or 0 }}">₹{{ r.price | inr }}</td>
+          <td data-val="{{ 'LLM' if r.llm else 'deterministic' }}">
+            <span class="pill {{ 'info' if r.llm else 'neutral' }}">{{ 'LLM' if r.llm else 'deterministic' }}</span>
+          </td>
+          <td class="t-right" style="white-space:nowrap">
+            <a class="btn btn-ghost btn-sm" href="/reports/{{ r.date }}/{{ r.symbol }}">Short</a>
+            <a class="btn btn-ghost btn-sm" href="/reports/{{ r.date }}/{{ r.symbol }}?format=long">Long</a>
+            <a class="btn btn-ghost btn-sm" href="/reports/{{ r.date }}/{{ r.symbol }}/pdf?format=short" title="Download PDF">PDF</a>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8" class="empty-state">No reports yet. Run an analysis above to generate your first memo.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div data-filter-empty class="empty-state" style="display:none">No reports match your current filter.</div>
+  </div>
+</section>
+{% endblock %}

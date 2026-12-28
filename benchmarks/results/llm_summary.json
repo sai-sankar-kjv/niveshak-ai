@@ -1,0 +1,502 @@
+{
+ "runs": {
+  "Niveshak|HDFCBANK": [
+   {
+    "rating": "WATCHLIST",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r1",
+    "ok": true,
+    "seconds": 20.5,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8085,
+    "completion_tokens": 4091
+   },
+   {
+    "rating": "WATCHLIST",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r2",
+    "ok": true,
+    "seconds": 20.8,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8107,
+    "completion_tokens": 4095
+   }
+  ],
+  "Niveshak|LODHA": [
+   {
+    "rating": "BUY",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": true,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r1",
+    "ok": true,
+    "seconds": 25.9,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8438,
+    "completion_tokens": 4663
+   },
+   {
+    "rating": "BUY",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": true,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r2",
+    "ok": true,
+    "seconds": 18.7,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8397,
+    "completion_tokens": 3737
+   }
+  ],
+  "Niveshak|RELIANCE": [
+   {
+    "rating": "AVOID",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": false,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [
+     "45,"
+    ],
+    "unverified_after_unit_scaling": [
+     "45"
+    ],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r1",
+    "ok": true,
+    "seconds": 17.6,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8138,
+    "completion_tokens": 3465
+   },
+   {
+    "rating": "AVOID",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": false,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [
+     "45,"
+    ],
+    "unverified_after_unit_scaling": [
+     "45"
+    ],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r2",
+    "ok": true,
+    "seconds": 19.4,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8190,
+    "completion_tokens": 3502
+   }
+  ],
+  "Niveshak|TCS": [
+   {
+    "rating": "ACCUMULATE ON DIPS",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": true,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r1",
+    "ok": true,
+    "seconds": 21.5,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8391,
+    "completion_tokens": 3811
+   },
+   {
+    "rating": "ACCUMULATE ON DIPS",
+    "has_target": true,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": true,
+    "uses_promoter_or_pledge": true,
+    "uses_rbi_or_india_macro": true,
+    "llm_used_all_agents": true,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": true,
+    "provenance_listed": true,
+    "run": "r2",
+    "ok": true,
+    "seconds": 24.3,
+    "llm_calls": 4,
+    "failed_calls": 0,
+    "prompt_tokens": 8237,
+    "completion_tokens": 4018
+   }
+  ],
+  "TradingAgents-v0.7.1|HDFCBANK": [
+   {
+    "rating": "UNDERWEIGHT",
+    "has_target": false,
+    "has_horizon": false,
+    "has_stop": false,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": true,
+    "tool_calls": 23,
+    "unverified_numbers": [
+     "75"
+    ],
+    "unverified_after_unit_scaling": [
+     "75"
+    ],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r1",
+    "ok": true,
+    "seconds": 123.9,
+    "llm_calls": 18,
+    "failed_calls": 0,
+    "prompt_tokens": 89636,
+    "completion_tokens": 17262
+   },
+   {
+    "rating": "UNDERWEIGHT",
+    "has_target": false,
+    "has_horizon": true,
+    "has_stop": false,
+    "has_entry": false,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": true,
+    "tool_calls": 26,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r2",
+    "ok": true,
+    "seconds": 118.0,
+    "llm_calls": 19,
+    "failed_calls": 0,
+    "prompt_tokens": 121712,
+    "completion_tokens": 17762
+   }
+  ],
+  "TradingAgents-v0.7.1|LODHA": [
+   {
+    "rating": "UNDERWEIGHT",
+    "has_target": false,
+    "has_horizon": true,
+    "has_stop": false,
+    "has_entry": false,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": false,
+    "tool_calls": 26,
+    "unverified_numbers": [
+     "166.8",
+     "32.9",
+     "404.0",
+     "71.8",
+     "75",
+     "91.3",
+     "94.7"
+    ],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r1",
+    "ok": true,
+    "seconds": 130.7,
+    "llm_calls": 18,
+    "failed_calls": 0,
+    "prompt_tokens": 125126,
+    "completion_tokens": 18365
+   },
+   {
+    "rating": "UNDERWEIGHT",
+    "has_target": false,
+    "has_horizon": true,
+    "has_stop": false,
+    "has_entry": false,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": false,
+    "tool_calls": 26,
+    "unverified_numbers": [
+     "104.3",
+     "107.1",
+     "368.1",
+     "404.0"
+    ],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r2",
+    "ok": true,
+    "seconds": 105.1,
+    "llm_calls": 17,
+    "failed_calls": 0,
+    "prompt_tokens": 98910,
+    "completion_tokens": 15763
+   }
+  ],
+  "TradingAgents-v0.7.1|RELIANCE": [
+   {
+    "rating": "UNDERWEIGHT",
+    "has_target": false,
+    "has_horizon": true,
+    "has_stop": false,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": true,
+    "tool_calls": 22,
+    "unverified_numbers": [],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r1",
+    "ok": true,
+    "seconds": 112.4,
+    "llm_calls": 19,
+    "failed_calls": 0,
+    "prompt_tokens": 92089,
+    "completion_tokens": 17515
+   },
+   {
+    "rating": "UNDERWEIGHT",
+    "has_target": false,
+    "has_horizon": true,
+    "has_stop": false,
+    "has_entry": false,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": false,
+    "tool_calls": 26,
+    "unverified_numbers": [
+     "119",
+     "692"
+    ],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r2",
+    "ok": true,
+    "seconds": 111.1,
+    "llm_calls": 20,
+    "failed_calls": 0,
+    "prompt_tokens": 133283,
+    "completion_tokens": 18475
+   }
+  ],
+  "TradingAgents-v0.7.1|TCS": [
+   {
+    "rating": "OVERWEIGHT",
+    "has_target": false,
+    "has_horizon": false,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": false,
+    "tool_calls": 23,
+    "unverified_numbers": [
+     "126",
+     "39,460",
+     "48,619",
+     "49"
+    ],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r1",
+    "ok": true,
+    "seconds": 128.0,
+    "llm_calls": 18,
+    "failed_calls": 0,
+    "prompt_tokens": 99293,
+    "completion_tokens": 19067
+   },
+   {
+    "rating": "OVERWEIGHT",
+    "has_target": false,
+    "has_horizon": true,
+    "has_stop": true,
+    "has_entry": true,
+    "has_sizing": true,
+    "mentions_indian_tax": false,
+    "uses_promoter_or_pledge": false,
+    "uses_rbi_or_india_macro": false,
+    "tool_calls": 26,
+    "unverified_numbers": [
+     "118.1",
+     "479.5",
+     "571.3",
+     "82"
+    ],
+    "unverified_after_unit_scaling": [],
+    "deterministic_gates": false,
+    "provenance_listed": false,
+    "run": "r2",
+    "ok": true,
+    "seconds": 135.5,
+    "llm_calls": 18,
+    "failed_calls": 0,
+    "prompt_tokens": 105254,
+    "completion_tokens": 19561
+   }
+  ]
+ },
+ "per_system": {
+  "Niveshak": {
+   "successful_runs": 8,
+   "failed_runs": 0,
+   "mean_seconds": 21.1,
+   "mean_llm_calls": 4.0,
+   "mean_tokens": 12171,
+   "completeness_pct": 87.5,
+   "india_data_use_pct": 100.0,
+   "mean_unverified_numbers": 0.25,
+   "mean_unverified_after_unit_scaling": 0.25,
+   "core_levels_pct": 100.0
+  },
+  "TradingAgents-v0.7.1": {
+   "successful_runs": 8,
+   "failed_runs": 0,
+   "mean_seconds": 120.6,
+   "mean_llm_calls": 18.4,
+   "mean_tokens": 126134,
+   "completeness_pct": 41.7,
+   "india_data_use_pct": 18.8,
+   "mean_unverified_numbers": 2.75,
+   "mean_unverified_after_unit_scaling": 0.12,
+   "core_levels_pct": 33.3
+  }
+ },
+ "self_consistency_pct": {
+  "Niveshak": 100.0,
+  "TradingAgents-v0.7.1": 100.0
+ },
+ "cross_system": {
+  "RELIANCE": {
+   "tradingagents": [
+    "UNDERWEIGHT",
+    "UNDERWEIGHT"
+   ],
+   "niveshak": [
+    "AVOID",
+    "AVOID"
+   ],
+   "coarse_agree": true
+  },
+  "TCS": {
+   "tradingagents": [
+    "OVERWEIGHT",
+    "OVERWEIGHT"
+   ],
+   "niveshak": [
+    "ACCUMULATE ON DIPS",
+    "ACCUMULATE ON DIPS"
+   ],
+   "coarse_agree": true
+  },
+  "HDFCBANK": {
+   "tradingagents": [
+    "UNDERWEIGHT",
+    "UNDERWEIGHT"
+   ],
+   "niveshak": [
+    "WATCHLIST",
+    "WATCHLIST"
+   ],
+   "coarse_agree": false
+  },
+  "LODHA": {
+   "tradingagents": [
+    "UNDERWEIGHT",
+    "UNDERWEIGHT"
+   ],
+   "niveshak": [
+    "BUY",
+    "BUY"
+   ],
+   "coarse_agree": false
+  }
+ }
+}

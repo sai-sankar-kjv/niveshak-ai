@@ -1,0 +1,262 @@
+# Niveshak settings. Every threshold used in scoring, gates, sizing and tax lives here.
+database_url: sqlite:///data/niveshak.db   # override with env DATABASE_URL (e.g. postgresql+psycopg://...)
+reports_dir: reports
+report_format: short           # short (2-3 page investor summary, default) | long (full audit report)
+
+llm:
+  enabled: true
+  quick_model: github_copilot/gpt-6-luna      # analysts
+  deep_model: github_copilot/gpt-6-sol  # risk & portfolio manager
+  temperature: 0.2
+  timeout_s: 120
+  max_adjustment: 5           # bounded LLM qualitative score adjustment (+/- points)
+
+providers:
+  screener_enabled: true
+  min_interval_s:             # per-host throttle
+    www.screener.in: 3.0
+    www.nseindia.com: 0.6
+    nsearchives.nseindia.com: 0.3
+    api.bseindia.com: 0.5
+    www.bseindia.com: 1.0
+  breaker_failures: 3
+  breaker_cooldown_min: 15
+
+cache_ttl_hours:
+  prices: 12
+  fundamentals: 168
+  shareholding: 720
+  pledge: 720
+  announcements: 6
+  news: 6
+  macro: 24
+  symbols: 168
+  yahoo_info: 24
+  momentum: 24
+  research_inputs: 24
+  transcript: 8760
+  surveillance: 12
+  price_bands: 12
+  full_bhavcopy: 12
+  fii_dii: 12
+  large_deals: 12
+  corp_actions: 24
+
+weights:
+  fundamental: 0.40
+  technical: 0.35
+  macro_news: 0.25
+
+ratings:
+  # momentum_v2 (default, chosen out-of-sample in benchmarks/backtest_v2.py):
+  #   BUY = 12-1 momentum in the top (100 - momentum_pct_min)% of the Nifty 200, positive relative strength,
+  #         no governance veto; AVOID = governance veto; else WATCHLIST.
+  # legacy: composite-score thresholds below (kept for comparison; no demonstrated edge).
+  mode: momentum_v2
+  momentum_pct_min: 80
+  momentum_universe: nifty200
+  buy: 70
+  accumulate: 60
+  watchlist: 45
+
+gates:
+  max_pledge_pct: 20
+  max_debt_to_equity: 1.5      # non-financials only
+  min_interest_cover: 2
+  min_avg_traded_value_cr: 5   # 20-day avg daily traded value, Rs crore (protects against thin Nifty 500 counters)
+  min_reward_risk: 2.0
+  max_forensic_severe: 2       # >= this many severe forensic flags caps the rating at WATCHLIST
+  min_circuit_band_pct: 5      # <= this daily circuit band (2%/5%) caps BUY at WATCHLIST
+  ipo_lockin_cliff_days: 21    # flag when SEBI ICDR IPO lock-in expiry is within N days
+
+portfolio:                     # multi-stock capital-constrained allocator (`niveshak allocate`)
+  max_positions: 12
+  min_position_pct: 3.0
+  max_position_pct: 10.0
+  max_single_share_pct: 25.0   # allow 1 share of an expensive NSE stock (>max_position_pct) up to this % of capital
+  max_sector_pct: 25.0
+  max_trades_per_day: 0        # 0 = unlimited; cap daily actionable orders (BUY/ADD/TRIM/EXIT) and queue the rest
+  audit_buys: true             # auto-LLM-audit selected unaudited BUY/ADD picks in `niveshak allocate` (cached per day)
+  exclude_human_review: false  # if true, swap out BUY picks flagged with Debate Judge human_review hold
+  # Defaults below match the empirical backtest winner (`momentum_v2`); challengers are tested in shadow first.
+  ranking_metric: momentum_12_1   # momentum_12_1 (backtest winner) | vol_adj_momentum
+  regime_exposure:             # max % of capital deployed by market regime (100% flat = no whipsaw throttle by default)
+    bull: 100
+    neutral: 100
+    correction: 100
+    bear: 100
+  vix_high_threshold: 22.0
+  vix_high_multiplier: 1.0     # set < 1.0 (e.g. 0.75) to opt into VIX cash throttling
+  ltcg_hysteresis_days: 0      # 0 = off by default (set e.g. 60-90 or promote shadow:ltcg_hysteresis_v2 to enable)
+  ltcg_buffer_pct_min: 60      # minimum momentum percentile to keep while waiting for LTCG
+  swap_min_rank_gap: 15.0      # min 12-1m momentum pp upgrade (or 0.40 vol-adj) to suggest a sell->buy swap when capped
+  swap_min_vol_adj_gap: 0.40
+  swap_min_pct_gap: 10.0       # also require >=10 percentile-point momentum upgrade (stops churning 98th->99th leaders)
+  swap_min_hold_days: 14       # don't suggest optional buy->buy swaps on brand-new holdings (< N days old)
+  swap_max_suggestions: 3      # max funded swap ideas shown when capital / sector / position limits are reached
+
+learning:                      # 3-tier guardrailed HITL closed-loop learning (`niveshak learn`)
+  enabled: true
+  max_lessons_injected: 5
+  min_closed_for_promotion: 30
+  min_net_improvement_pp: 1.5
+  min_t_stat: 1.5
+  min_right_tail_retention_pct: 75.0  # challenger must retain >=75% of champion's top-decile winners
+  drift_window: 20
+  drift_min_mean_excess_pp: -3.0
+  drift_min_hit_rate_pct: 40.0
+  shadow_challengers:
+    - vol_adj_momentum
+    - regime_throttle_v2
+    - judge_veto_v2
+    - ltcg_hysteresis_v2
+    - microstructure_strict
+
+forensic:                      # non-financials only
+  min_ocf_to_pat_latest: 0.5
+  severe_ocf_to_pat_latest: 0.3
+  max_net_debt_rise_pct: 20    # vs previous balance sheet (incl. half-year)
+  min_net_debt_rise_cr: 500
+  max_wc_days_rise_3y: 30
+  max_other_income_pct_pbt: 30
+  max_contingent_pct_networth: 50
+
+risk:
+  capital: 1000000
+  risk_per_position_pct: 1.0
+  max_position_pct: 10
+  max_sector_pct: 25
+  max_stop_pct: 25
+  min_stop_pct: 6
+
+tax:   # listed equity, STT paid (Income-tax Act 2025 s.196 / s.198; formerly 111A / 112A)
+  stcg_rate: 0.20
+  ltcg_rate: 0.125
+  ltcg_exemption: 125000
+  cess: 0.04
+  ltcg_min_holding_days: 366   # held for more than 12 months
+  stt_delivery: 0.001          # each side
+  other_costs_pct: 0.0006      # exchange txn + SEBI + stamp + GST + DP, approx round-trip
+
+autonomy:                      # when may ratings be acted on without manual review? (niveshak review)
+  min_closed_buy: 30           # closed live paper BUY signals
+  min_mean_excess_pct: 0       # mean excess return vs Nifty 500 (after T+1 Open entry & round-trip costs)
+  min_t_stat: 1.5
+  min_distinct_cohorts: 3      # distinct monthly signal cohorts (prevents 1 single scan day from graduating)
+  min_calendar_span_days: 180  # calendar span between earliest and latest closed BUY signal as_of dates
+  max_sector_share_pct: 50.0   # no single sector may represent >50% of closed BUYs or positive excess
+  use_t1_open: true            # realistic execution: enter live paper positions at T+1 Open instead of T0 Close
+  round_trip_cost_pct: 0.46    # NSE delivery STT (0.20%) + charges (0.06%) + slippage (0.20%)
+
+valuation:                     # deterministic valuation operators (research layer)
+  risk_free_pct: 7.27          # India 10y G-sec, CCIL benchmark, 22 Dec 2026; update periodically
+  risk_free_as_of: 2026-12-22
+  equity_risk_premium_pct: 5.5  # over the raw INR G-sec yield (which already carries sovereign risk; Damodaran-consistent)
+  terminal_growth_pct: 6.5     # long-run INR nominal earnings growth (bounded below the 7.27% INR G-sec yield)
+  forecast_years: 10
+  max_growth_pct: 25
+  monte_carlo_runs: 5000
+  monte_carlo_seed: 42
+
+research:
+  enabled: true
+  max_steps: 8                 # research-agent tool calls (Dexter-style bounded loop)
+  max_tool_chars: 3500         # per tool result fed back to the LLM
+  transcripts: 2               # latest N concall transcripts ingested
+  audit: true                  # deep-model entailment check of findings that cite transcripts/filings/news
+
+watch:                         # daily portfolio watchdog (`niveshak watch` & `niveshak schedule`)
+  enabled: true
+  schedule_hour: 18            # 18:30 IST (Mon-Fri): after NSE bhavcopy, delivery %, FII/DII & ASM/GSM publish
+  schedule_minute: 30
+  daily_drop_alert_pct: -5.0   # critical alert if a holding drops >= 5% in one session
+  daily_jump_alert_pct: 8.0    # critical alert if a holding jumps >= 8% in one session
+  midweek_stop_breach_pct: 5.0 # critical alert Mon-Thu if close is > 5% below stop-loss (Fridays alert on any breach)
+  stop_near_pct: 3.0           # warning if close is within 3% above stop-loss
+  ltcg_alert_days: 30          # warning once per profitable lot within N days of 12m LTCG qualification
+  vix_alert_threshold: 22.0    # warning when India VIX crosses above this threshold
+  announcement_lookback_days: 3
+  news_triage: true            # 1 batched quick-model LLM call over fresh 48h holding headlines to catch adverse news early
+  news_lookback_hours: 48
+  learning_cadence: weekly     # weekly | monthly | off — run closed-loop learning & alert on pending shadow proposals
+  scan_schedule: weekly        # weekly | monthly | off — scheduled universe scan & new-BUY opportunity digest (`com.niveshak.scan`)
+  scan_universe: nifty500      # nifty500 (auto two-stage fast pre-filter) | nifty200 | nifty100 | nifty50
+  scan_prefilter_buffer_pct: 5.0  # Stage-1 pre-filter keeps top (100 - (momentum_pct_min - buffer))% vs reference universe
+  scan_weekday: 5              # launchd Weekday when weekly (1=Mon .. 5=Fri .. 7=Sun)
+  scan_day: 1                  # day-of-month when monthly
+  scan_hour: 19                # 19:00 IST (runs after 18:30 daily watch)
+  scan_minute: 0
+  scan_top_opportunities: 5    # max top unheld BUY candidates included in the Telegram/Webex scan digest
+  llm_on_critical: true        # auto-run full LLM/research check ONLY on holdings with critical alerts
+  max_llm_per_run: 2           # cap auto-LLM deep checks per watch run
+  monthly_rebalance_min_memos: 100
+  channels:
+    telegram: true             # uses TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID in .env / environment
+    webex: true                # uses local @webex/cli (`webex msg send`) + WEBEX_SPACE_ID (or WEBEX_BOT_TOKEN / WEBEX_WEBHOOK_URL)
+    macos: false               # optional macOS Notification Center banner via osascript
+  webex_space_id: ""           # optional fallback if WEBEX_SPACE_ID env var is unset
+  webex_cli_path: ""           # optional explicit path to `webex` binary (auto-detected if blank)
+  ssl_cert_file: ""            # optional CA bundle path (auto-detects benchmarks/results/raw/ca-bundle.pem if present)
+
+swarm:                         # autonomous multi-book paper-trading kernel on MegaBull (`niveshak swarm`)
+  capital: 500000              # starting virtual capital per book (Rs 5,00,000); sizing uses current book NAV
+  universe: nifty200           # backtested reference universe
+  reports_dir: data/swarm_reports  # isolated outside reports/ so `niveshak allocate` never picks up swarm memos
+  rebalance_cadence: monthly   # confirmed by multi-start-date Step 1 backtest (beat quarterly in both 2019-22 & 2023-26)
+  trim_above_cap: true         # confirmed by Step 1 backtest (only optional rule that helped in both periods)
+  max_positions: 12
+  min_position_pct: 3.0
+  max_position_pct: 10.0
+  max_single_share_pct: 25.0
+  max_sector_pct: 25.0
+  max_buys_per_day: 12         # exits are never capped
+  max_qty_per_order: 9999      # MegaBull requires qty < 10,000
+  flat_brokerage_rs: 20.0      # MegaBull flat Rs 20 per executed order
+  modelled_slippage_pct: 0.001 # 10 bps one-way modelled slippage for realistic net NAV
+  sell_proceeds_haircut_pct: 2.0  # conservative haircut on projected evening sell proceeds (morning Trader re-clips)
+  max_gap_pct: 3.0             # skip morning MKT buy if live LTP exceeds decision close by > 3%
+  data_gate_min_pct: 90.0      # require >=90% of universe with non-stale post-close (>=15:35 IST) EOD bars
+  midweek_stop_alert_pct: 5.0  # alert-only midweek breach (weekly Friday close executes stop)
+  midweek_stop_exit_pct: null  # null = weekly-close stops only (Step 1: midweek auto-exit hurt holdout)
+  drawdown_alert_pct: 20.0     # daily drawdown alert threshold (alert-only)
+  drawdown_pause_pct: null     # null = alert-only (Step 1: every 20-30% auto-pause hurt both periods & worsened DD; monthly_trim10 worst DD was -35.8%)
+  max_delay_sessions: 2        # DELAYed buys re-reviewed for up to 2 sessions, then dropped
+  max_replacement_rounds: 3    # max VETO replacement passes per rebalance
+  review_all_buys: true        # post-commit shadow review of unallocated BUY candidates for ~3x Reviewer attribution evidence
+  review_all_buys_max: null    # optional cap on shadow candidate reviews per rebalance (null = all remaining BUYs)
+  attribution_horizon_days: 90 # freeze historical Reviewer attribution at fixed N-day horizon (or earlier realized exit)
+  announcement_lookback_days: 3
+  scorecard_min_days: 180      # Tier 1 operational reliability window
+  scorecard_clean_ops_days: 60
+  scorecard_max_dd_pct: 36.0   # Tier 2 daily max-DD ceiling (calibrated to -35.8% worst daily backtest DD)
+  decide_hour: 20
+  decide_minute: 0
+  execute_times:
+    - [9, 30]
+    - [11, 0]
+    - [14, 0]
+  nse_holidays:                # NSE equity holidays (update annually; Market Closed! 400 also skips cleanly)
+    - "2026-01-26"
+    - "2026-03-03"
+    - "2026-03-26"
+    - "2026-03-31"
+    - "2026-04-03"
+    - "2026-04-14"
+    - "2026-05-01"
+    - "2026-05-28"
+    - "2026-06-26"
+    - "2026-09-14"
+    - "2026-10-02"
+    - "2026-10-20"
+    - "2026-11-10"
+    - "2026-11-24"
+    - "2026-12-25"
+    - "2027-01-26"
+    - "2027-03-22"
+    - "2027-03-26"
+    - "2027-04-14"
+    - "2027-05-01"
+    - "2027-08-15"
+    - "2027-10-02"
+    - "2027-12-25"
+

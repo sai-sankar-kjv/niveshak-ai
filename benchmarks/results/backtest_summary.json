@@ -1,0 +1,109 @@
+{
+ "observations": 292,
+ "stocks": 49,
+ "dates": [
+  "2024-12-31 00:00:00",
+  "2025-03-31 00:00:00",
+  "2025-06-30 00:00:00",
+  "2025-09-30 00:00:00",
+  "2025-12-31 00:00:00",
+  "2026-03-31 00:00:00"
+ ],
+ "by_rating_excess_6m": {
+  "BUY": {
+   "n": 26,
+   "mean": 9.16,
+   "median": 9.28,
+   "hit_rate_pct": 69.2
+  },
+  "ACCUMULATE ON DIPS": {
+   "n": 14,
+   "mean": -2.17,
+   "median": -1.05,
+   "hit_rate_pct": 42.9
+  },
+  "WATCHLIST": {
+   "n": 184,
+   "mean": 0.35,
+   "median": -0.61,
+   "hit_rate_pct": 48.4
+  },
+  "AVOID": {
+   "n": 68,
+   "mean": 4.07,
+   "median": 2.88,
+   "hit_rate_pct": 58.8
+  }
+ },
+ "by_rating_excess_12m": {
+  "BUY": {
+   "n": 21,
+   "mean": 11.19,
+   "median": 13.4,
+   "hit_rate_pct": 61.9
+  },
+  "ACCUMULATE ON DIPS": {
+   "n": 5,
+   "mean": 17.3,
+   "median": 19.3,
+   "hit_rate_pct": 100.0
+  },
+  "WATCHLIST": {
+   "n": 120,
+   "mean": 2.32,
+   "median": 1.1,
+   "hit_rate_pct": 52.5
+  },
+  "AVOID": {
+   "n": 48,
+   "mean": 3.71,
+   "median": 5.22,
+   "hit_rate_pct": 62.5
+  }
+ },
+ "all_stocks_excess_6m": {
+  "n": 292,
+  "mean": 1.88,
+  "median": 0.47,
+  "hit_rate_pct": 52.4
+ },
+ "all_stocks_excess_12m": {
+  "n": 194,
+  "mean": 4.01,
+  "median": 4.26,
+  "hit_rate_pct": 57.2
+ },
+ "buy_or_accumulate_minus_rest_6m_pp": 3.84,
+ "rank_ic_6m_by_date": [
+  -0.272,
+  -0.039,
+  0.138,
+  -0.025,
+  0.085,
+  -0.029
+ ],
+ "rank_ic_6m_mean": -0.024,
+ "top_minus_bottom_quintile_6m_pp_mean": -0.09,
+ "rank_ic_6m_f_score": -0.022,
+ "rank_ic_6m_t_score": -0.041,
+ "rank_ic_6m_m_score": -0.037,
+ "trades": {
+  "n": 40,
+  "win_rate_pct": 55.0,
+  "mean_ret_pct": 8.63,
+  "mean_excess_pct": 7.5,
+  "exit_reasons": {
+   "stop": 17,
+   "target": 16,
+   "horizon": 4,
+   "open": 3
+  },
+  "mean_days": 200.0
+ },
+ "rating_counts": {
+  "WATCHLIST": 184,
+  "AVOID": 68,
+  "BUY": 26,
+  "ACCUMULATE ON DIPS": 14
+ }
+}

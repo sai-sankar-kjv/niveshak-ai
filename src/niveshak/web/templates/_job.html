@@ -1,0 +1,41 @@
+<div class="job-card" id="job-{{ jid }}"
+  {% if job.status in ("queued", "running") %}hx-get="/jobs/{{ jid }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div class="job-head">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span class="job-sym">{{ job.symbol }}</span>
+      {% if job.status == "done" %}
+        <span class="pill {{ 'ok' if job.rating == 'BUY' else ('bad' if job.rating == 'AVOID' else 'warn') }}">{{ job.rating }} · {{ job.score }}/100</span>
+      {% elif job.status == "error" %}
+        <span class="pill bad">error</span>
+      {% elif job.status == "running" %}
+        <span class="pill info"><span class="pulse-dot"></span> running</span>
+      {% else %}
+        <span class="pill neutral">queued</span>
+      {% endif %}
+      <span class="muted small">{{ 'LLM' if job.use_llm else 'deterministic' }}</span>
+    </div>
+    {% if job.status == "done" %}
+      <a class="btn btn-primary btn-sm" href="{{ job.url }}">Open report →</a>
+    {% elif job.status in ("queued", "running") and steps is defined %}
+      <span class="mono small muted">{{ job.steps | length }}/{{ steps | length }} steps</span>
+    {% endif %}
+  </div>
+
+  {% if job.status == "error" %}
+    <div class="callout bad" style="margin:10px 0 0">{{ job.error }}</div>
+  {% endif %}
+
+  {% if job.status in ("queued", "running") and steps is defined %}
+    {% set pct = ((job.steps | length) / (steps | length) * 100) | round(0) | int %}
+    <div class="job-progress"><span style="width:{{ [pct, 6] | max }}%"></span></div>
+    <ul class="step-grid steps">
+      {% for s in steps %}
+        {% set st = 'done' if s in job.steps else ('running' if job.status == 'running' and loop.index0 == job.steps|length else 'pending') %}
+        <li class="step-chip {{ st }}">
+          {% if st == 'done' %}✓{% elif st == 'running' %}<span class="pulse-dot"></span>{% endif %}
+          {{ s | replace("_", " ") }}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</div>

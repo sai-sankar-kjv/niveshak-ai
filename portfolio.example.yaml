@@ -1,0 +1,12 @@
+# Copy to portfolio.yaml and pass with --portfolio portfolio.yaml
+capital: 1000000
+taxable_income: 4500000           # total income (Rs); drives capital-gains surcharge (10% > 50L, 15% > 1Cr)
+realised_ltcg_this_fy: 40000      # used to compute remaining Rs 1.25 lakh LTCG exemption
+realised_stcg_this_fy: 0          # optional realised STCG this FY (for tax-loss harvesting)
+max_trades_per_day: 0             # optional daily order cap (0 = unlimited; override anytime with --max-trades-per-day)
+holdings:
+  - symbol: INFY
+    qty: 100
+    avg_cost: 1450
+    buy_date: 2026-02-10
+    sector: Information Technology

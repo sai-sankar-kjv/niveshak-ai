@@ -1,0 +1,48 @@
+{% set needs_rev, badge_label, _ = review_badge(m) %}{% set guide = action_guidance(m) %}{% set kpis = short_snapshot(m) %}{% set judge = m.debate.get("judge") if m.debate else None %}# {{ m.symbol }} — {{ m.name or "" }} · **{{ badge_label }}** (Short Summary)
+
+*{{ m.industry or "Industry n/a" }} · {{ m.as_of }} · price Rs {{ m.price | inr }} · score {{ m.composite_score }}/100 · confidence {{ m.confidence }}*
+
+## What should I do?
+- **If planning to buy → {{ guide.new_buyer.label }}:** {{ guide.new_buyer.detail }}
+- **If already holding → {{ guide.existing_holder.label }}:** {{ guide.existing_holder.detail }}
+{% if m.human_review %}- ⚠️ **Review note:** {{ m.human_review | clean_prose }}
+{% endif %}
+
+## At a glance
+| Metric | Value | Context |
+|---|---|---|
+{% for lbl, val, sub in kpis %}| {{ lbl }} | {{ val }} | {{ sub }} |
+{% endfor %}
+
+## Trade plan ({{ m.horizon_months[0] }}–{{ m.horizon_months[1] }}m horizon)
+- **Entry zone:** {% if m.entry_zone %}Rs {{ m.entry_zone[0] | inr }} – Rs {{ m.entry_zone[1] | inr }}{% else %}No fresh entry{% endif %}
+- **Target zone:** {% if m.target_zone %}Rs {{ m.target_zone[0] | inr }} – Rs {{ m.target_zone[1] | inr }}{% else %}No fixed target — trail weekly stop{% endif %}
+- **Stop-loss (weekly close):** Rs {{ m.invalidation_price | inr }} ({{ m.invalidation_rule }})
+- **Reward : risk:** {% if m.reward_risk is not none %}{{ m.reward_risk }}{% elif not m.target_zone %}n/a (trail weekly stop){% else %}–{% endif %}
+{% if m.position %}- **Position size:** {{ m.position.qty }} shares ≈ Rs {{ m.position.amount | inr(0) }} ({{ m.position.pct_capital }}% of capital), risk Rs {{ m.position.risk_amount | inr(0) }}{% if m.position.note %} ({{ m.position.note }}){% endif %}
+{% endif %}{% set tg = tranche_guidance(m) %}{% if tg %}- **Staged entry:** {{ tg }}
+{% endif %}{% if m.tax_advice %}- **Tax note:** {{ m.tax_advice | clean_prose }}
+{% endif %}
+
+## Key takeaway
+{% for t in m.thesis[:4] %}- {{ t | clean_prose }}
+{% endfor %}
+
+**Why it can work:**
+{% for t in m.bull_case[:3] %}- {{ t | clean_prose }}
+{% endfor %}
+
+**Key risks:**
+{% for t in m.bear_case[:3] %}- {{ t | clean_prose }}
+{% endfor %}
+{% if judge %}
+*Debate judge:* {{ judge.stronger_side | title }} side stronger ({{ judge.thesis_robustness }}) — swing factor: {{ judge.swing_factor | clean_prose }}
+{% endif %}
+
+## Safety checks & what to watch
+- **Gates:** {% for g in m.gates %}{{ "✓" if g.passed else ("!" if g.effect == "flag" else "✕") }} {{ g.name }}{% if not loop.last %}, {% endif %}{% endfor %}
+{% for t in m.monitoring_triggers[:4] %}- {{ t | clean_prose }}
+{% endfor %}
+
+---
+*Short summary (default). For the full audit report run `niveshak pdf {{ m.symbol }} --long` or `niveshak analyze {{ m.symbol }} --long`. {{ m.disclaimer }}*

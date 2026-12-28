@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}Watchdog Alerts · Niveshak{% endblock %}
+{% block topbar_title %}Watchdog Alerts{% endblock %}
+{% block topbar_sub %}Passive weekday portfolio monitor (15 triggers) &amp; automated Nifty 500 opportunity scanner{% endblock %}
+{% block content %}
+
+{% set crit_n = alerts | selectattr('severity', 'equalto', 'critical') | list | length %}
+{% set warn_n = alerts | selectattr('severity', 'equalto', 'warning') | list | length %}
+{% set info_n = alerts | length - crit_n - warn_n %}
+{% set sent_n = alerts | selectattr('notified') | list | length %}
+
+<section class="kpi-grid">
+  <div class="kpi-card {{ 'ok' if sched.loaded else 'warn' }}">
+    <div class="kpi-top">
+      <span class="kpi-label">Daily Watchdog</span>
+      <span class="dot {{ 'ok' if sched.loaded else 'warn' }}"></span>
+    </div>
+    <div class="kpi-value" style="font-size:19px">{{ 'ACTIVE' if sched.loaded else 'NOT SCHEDULED' }}</div>
+    <div class="kpi-foot">{{ sched.schedule if sched.loaded else 'Run schedule install to activate' }}</div>
+  </div>
+
+  <div class="kpi-card {{ 'ok' if scan_sched.loaded else 'warn' }}">
+    <div class="kpi-top">
+      <span class="kpi-label">Opportunity Scanner</span>
+      <span class="dot {{ 'ok' if scan_sched.loaded else 'warn' }}"></span>
+    </div>
+    <div class="kpi-value" style="font-size:19px">{{ 'ACTIVE' if scan_sched.loaded else 'NOT SCHEDULED' }}</div>
+    <div class="kpi-foot">{{ scan_sched.schedule if scan_sched.loaded else 'Weekly/monthly Nifty 500 digest' }}</div>
+  </div>
+
+  <div class="kpi-card accent">
+    <div class="kpi-top">
+      <span class="kpi-label">Last Watchdog Run</span>
+      {% if last_regime %}<span class="pill info">{{ last_regime }}</span>{% endif %}
+    </div>
+    <div class="kpi-value mono" style="font-size:16px">{{ last_run_at or 'Never' }}</div>
+    <div class="kpi-foot">{{ last_run_summary or 'Quiet days stay silent' }}</div>
+  </div>
+
+  <div class="kpi-card {{ 'bad' if crit_n else ('warn' if warn_n else 'ok') }}">
+    <div class="kpi-top">
+      <span class="kpi-label">Recent Alerts</span>
+      <span class="pill neutral">{{ sent_n }} notified</span>
+    </div>
+    <div class="kpi-value">{{ alerts | length }}</div>
+    <div class="kpi-foot">
+      <span class="neg">{{ crit_n }} critical</span> ·
+      <span>{{ warn_n }} warning</span> ·
+      <span class="pos">{{ info_n }} info</span>
+    </div>
+  </div>
+</section>
+
+<section class="card" data-filter-root>
+  <div class="card-head">
+    <div>
+      <h2>Daily portfolio watchdog · Recent alerts ({{ alerts | length }})</h2>
+      <div class="card-sub">Deduplicated triggers across stop-loss breaches, ASM/GSM surveillance, shocks, NSE filings &amp; news triage</div>
+    </div>
+    <span class="muted small mono" data-filter-count>{{ alerts | length }} of {{ alerts | length }}</span>
+  </div>
+
+  {% if alerts %}
+  <div class="toolbar">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input type="text" data-filter-search placeholder="Filter symbol, category, headline…">
+    </div>
+    <div class="filter-pills">
+      <button type="button" class="f-pill active" data-filter-group="sev" data-filter-val="all">All ({{ alerts | length }})</button>
+      <button type="button" class="f-pill" data-filter-group="sev" data-filter-val="critical">Critical ({{ crit_n }})</button>
+      <button type="button" class="f-pill" data-filter-group="sev" data-filter-val="warning">Warning ({{ warn_n }})</button>
+      <button type="button" class="f-pill" data-filter-group="sev" data-filter-val="info">Info ({{ info_n }})</button>
+    </div>
+  </div>
+
+  <div>
+    {% for a in alerts %}
+    {% set sev = a.severity if a.severity in ('critical', 'warning', 'info') else 'info' %}
+    <article class="alert-item {{ sev }}" data-filter-item data-sev="{{ sev }}" data-search="{{ a.symbol or 'MARKET' }} {{ a.category }} {{ a.title }} {{ a.detail }} {{ a.as_of }}">
+      <div class="alert-meta">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="pill {{ 'bad' if sev == 'critical' else ('warn' if sev == 'warning' else 'ok') }}">{{ a.severity }}</span>
+          <span class="mono" style="font-weight:750">{{ a.symbol or 'MARKET' }}</span>
+          <code>{{ a.category }}</code>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="mono small muted">{{ a.as_of }}</span>
+          <span class="pill {{ 'ok' if a.notified else 'neutral' }}">{{ 'Notified ✓' if a.notified else 'Local only' }}</span>
+        </div>
+      </div>
+      <div style="font-weight:650;font-size:13.5px">{{ a.title }}</div>
+      {% if a.detail %}<div class="small muted">{{ a.detail }}</div>{% endif %}
+    </article>
+    {% endfor %}
+    <div data-filter-empty class="empty-state" style="display:none">No alerts match your current filter.</div>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <h3>All quiet</h3>
+    <p class="small">No alerts recorded yet. Quiet days stay silent with zero notifications.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>CLI Quick Actions</h2>
+      <div class="card-sub">Preview triggers, verify Telegram/Webex channels, or install weekday macOS launchd automation</div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <div class="cli-box">
+      <code>uv run niveshak watch --portfolio portfolio.yaml --dry-run</code>
+      <button type="button" class="copy-btn" data-copy="uv run niveshak watch --portfolio portfolio.yaml --dry-run">Copy</button>
+    </div>
+    <div class="cli-box">
+      <code>uv run niveshak watch --test-notify</code>
+      <button type="button" class="copy-btn" data-copy="uv run niveshak watch --test-notify">Copy</button>
+    </div>
+    <div class="cli-box">
+      <code>uv run niveshak schedule install --portfolio portfolio.yaml</code>
+      <button type="button" class="copy-btn" data-copy="uv run niveshak schedule install --portfolio portfolio.yaml">Copy</button>
+    </div>
+  </div>
+</section>
+{% endblock %}

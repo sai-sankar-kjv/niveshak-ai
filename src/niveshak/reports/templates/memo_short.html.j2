@@ -1,0 +1,125 @@
+{% if standalone %}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ m.symbol }} · {{ m.rating.value }} · Niveshak Summary</title>
+<style>{% include "memo.css" %}</style></head><body><main class="wrap">{% endif %}
+{% set needs_rev, badge_label, badge_color = review_badge(m) %}
+{% set guide = action_guidance(m) %}
+{% set kpis = short_snapshot(m) %}
+{% set judge = m.debate.get("judge") if m.debate else None %}
+<article class="memo">
+  <header class="memo-head">
+    <div>
+      <h1>{{ m.symbol }} <small>{{ m.name or "" }}</small></h1>
+      <p class="muted">{{ m.industry or "Industry n/a" }} · {{ m.as_of }} · price <b>₹{{ m.price | inr }}</b> · Short Summary</p>
+      <div class="memo-actions no-print">
+        {% if pdf_url %}<a class="btn-pdf" href="{{ pdf_url }}">📄 Download PDF</a>{% endif %}
+        <button type="button" class="btn-pdf" onclick="window.print()">🖨️ Save as PDF</button>
+        {% if switch_url %}<a class="btn-pdf" href="{{ switch_url }}">🔍 Full Report (Long)</a>{% endif %}
+      </div>
+    </div>
+    <div class="rating" style="background: {{ badge_color }}">
+      <div class="rating-label">{{ badge_label }}</div>
+      <div class="rating-score">{{ m.composite_score }}<span>/100</span></div>
+      <div class="rating-conf">confidence: {{ m.confidence }}{% if needs_rev %} · review{% endif %}</div>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2>What should I do?</h2>
+    <div class="action-grid">
+      <div class="action-box {{ guide.new_buyer.tone }}">
+        <div class="action-role">If you are planning to buy</div>
+        <div class="action-verdict">{{ guide.new_buyer.label }}</div>
+        <div class="small">{{ guide.new_buyer.detail }}</div>
+      </div>
+      <div class="action-box {{ guide.existing_holder.tone }}">
+        <div class="action-role">If you already hold {{ m.symbol }}</div>
+        <div class="action-verdict">{{ guide.existing_holder.label }}</div>
+        <div class="small">{{ guide.existing_holder.detail }}</div>
+      </div>
+    </div>
+    {% if m.human_review %}<p class="small" style="margin:8px 0 0;color:var(--warn)"><b>⚠️ Review note:</b> {{ m.human_review | clean_prose }}</p>{% endif %}
+  </section>
+
+  <section class="kpi-strip">
+    {% for lbl, val, sub in kpis %}
+    <div class="kpi-tile">
+      <div class="kpi-lbl">{{ lbl }}</div>
+      <div class="kpi-val">{{ val }}</div>
+      <div class="kpi-sub">{{ sub }}</div>
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="card">
+    <h2>Trade plan <small class="muted">{{ m.horizon_months[0] }}–{{ m.horizon_months[1] }}m horizon · Scores: Fundamental {{ m.score_components.get("fundamental", "–") }} · Technical {{ m.score_components.get("technical", "–") }} · Macro {{ m.score_components.get("macro_news", "–") }}</small></h2>
+    <table class="kv small">
+      <tr><th>Entry zone</th><td>{% if m.entry_zone %}₹{{ m.entry_zone[0] | inr }} – ₹{{ m.entry_zone[1] | inr }}{% else %}No fresh entry right now{% endif %}</td></tr>
+      <tr><th>Target zone</th><td>{% if m.target_zone %}₹{{ m.target_zone[0] | inr }} – ₹{{ m.target_zone[1] | inr }}{% else %}No fixed valuation target — ride momentum &amp; trail weekly stop{% endif %}</td></tr>
+      <tr><th>Stop-loss (weekly)</th><td><b>₹{{ m.invalidation_price | inr }}</b> <span class="muted">({{ m.invalidation_rule }})</span></td></tr>
+      <tr><th>Reward : risk</th><td>{% if m.reward_risk is not none %}{{ m.reward_risk }}{% elif not m.target_zone %}<span class="muted">n/a (trail weekly stop)</span>{% else %}–{% endif %}</td></tr>
+      {% if m.position %}
+      <tr><th>Suggested size</th><td>{{ m.position.qty }} shares ≈ ₹{{ m.position.amount | inr(0) }} ({{ m.position.pct_capital }}% of capital), max risk ₹{{ m.position.risk_amount | inr(0) }}{% if m.position.note %} <span class="muted">({{ m.position.note }})</span>{% endif %}</td></tr>
+      {% endif %}
+      {% set tg = tranche_guidance(m) %}
+      {% if tg %}<tr><th>Staged entry</th><td>{{ tg }}</td></tr>{% endif %}
+      {% if m.tax_advice %}<tr><th>Tax note</th><td class="muted">{{ m.tax_advice | clean_prose }}</td></tr>{% endif %}
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Key takeaway</h2>
+    <ul>{% for t in m.thesis[:4] %}<li>{{ t | clean_prose }}</li>{% endfor %}</ul>
+    <div class="grid2">
+      <div><h3 class="pos">Why it can work</h3><ul class="small">{% for t in m.bull_case[:3] %}<li>{{ t | clean_prose }}</li>{% endfor %}</ul></div>
+      <div><h3 class="neg">Key risks</h3><ul class="small">{% for t in m.bear_case[:3] %}<li>{{ t | clean_prose }}</li>{% endfor %}</ul></div>
+    </div>
+    {% if judge %}
+    <p class="small muted" style="margin:6px 0 0"><b>Analyst debate verdict:</b> {{ judge.stronger_side | title }} side stronger (robustness: {{ judge.thesis_robustness }}) · <b>Swing factor:</b> {{ judge.swing_factor | clean_prose }}</p>
+    {% endif %}
+  </section>
+
+  {% set v = m.valuation %}
+  {% set ppe = peer_pe_context(m) %}
+  {% if (v and not v.get("unavailable")) or ppe %}
+  <section class="card small">
+    <h2>Valuation reality check</h2>
+    <p style="margin:0">
+      {% if v and not v.get("unavailable") %}
+        {% if v.get("reverse_dcf_implied_growth_pct") is not none %}
+          Price implies <b>{{ v.reverse_dcf_implied_growth_pct }}%/yr</b> EPS growth vs <b>{{ v.historical_growth_pct }}%</b> historical growth
+          (<span class="pill {{ 'bad' if v.market_expectation == 'demanding' else 'ok' if v.market_expectation in ('undemanding', 'cheap') else 'warn' }}">{{ v.market_expectation }}</span>).
+        {% elif v.get("reverse_dcf_note") %}
+          {{ v.reverse_dcf_note }}.
+        {% endif %}
+        {% if v.get("base_fair_value") %} Conservative DCF base value: <b>₹{{ v.base_fair_value | inr }}</b>{% if v.get("base_upside_pct") is not none %} ({{ "%+.0f" | format(v.base_upside_pct) }}%){% endif %}.{% endif %}
+      {% endif %}
+      {% if ppe %}
+        Peer group ({{ ppe.group }}) median P/E: <b>{{ ppe.peer_median }}x</b>
+        {%- if ppe.own_pe is not none %} vs {{ m.symbol }} <b>{{ ppe.own_pe }}x</b>.
+        {%- else %} ({{ m.symbol }} P/E n/a{% if ppe.loss_making %} — negative TTM earnings{% endif %}{% if ppe.pb is not none %}; trades at <b>{{ ppe.pb }}x</b> P/B{% endif %}).
+        {%- endif %}
+      {% endif %}
+    </p>
+  </section>
+  {% endif %}
+
+  <section class="card small">
+    <h2>Safety checks &amp; what to watch</h2>
+    <div class="pill-row" style="margin-bottom:8px">
+      {% for g in m.gates %}
+      <span class="pill {{ 'ok' if g.passed else ('warn' if g.effect == 'flag' else 'bad') }}">{{ '✓' if g.passed else ('!' if g.effect == 'flag' else '✕') }} {{ g.name }}</span>
+      {% endfor %}
+    </div>
+    <ul>{% for t in m.monitoring_triggers[:4] %}<li>{{ t | clean_prose }}</li>{% endfor %}</ul>
+    {% if m.events %}
+    <p class="muted" style="margin:6px 0 0"><b>Recent filings/news:</b> {% for e in m.events[:3] %}[{{ "%+d" | format(e.impact or 0) }}] {{ e.published.date() if e.published else "" }} {{ e.title | shorten(95) }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% endif %}
+  </section>
+
+  <p class="disclaimer">
+    <b>Short investor summary</b> (full audit version with 60+ metrics, analyst reports, DCF sensitivity &amp; source excerpts: run <code>niveshak pdf {{ m.symbol }} --long</code> or open <code>?format=long</code> in dashboard).
+    Models: {{ m.llm_models | join(", ") if m.llm_models else "deterministic" }}. {{ m.disclaimer }}
+  </p>
+</article>
+{% if standalone %}</main></body></html>{% endif %}

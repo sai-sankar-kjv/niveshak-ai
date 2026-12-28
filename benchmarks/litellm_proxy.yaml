@@ -1,0 +1,10 @@
+# Shared LLM backend for the head-to-head: same underlying Copilot models, separate aliases per system
+# so every call/token is attributed. Start: .venv-proxy/bin/litellm --config litellm_proxy.yaml --port 4000
+model_list:
+  - {model_name: ta-quick, litellm_params: {model: github_copilot/gpt-6-luna}}
+  - {model_name: ta-deep,  litellm_params: {model: github_copilot/gpt-6-sol}}
+  - {model_name: nv-quick, litellm_params: {model: github_copilot/gpt-6-luna}}
+  - {model_name: nv-deep,  litellm_params: {model: github_copilot/gpt-6-sol}}
+litellm_settings:
+  callbacks: usage_logger.handler
+  drop_params: true

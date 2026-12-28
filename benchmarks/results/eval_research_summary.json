@@ -1,0 +1,402 @@
+{
+ "judge": "github_copilot/claude-sonnet-5.5",
+ "summary": {
+  "A_no_research": {
+   "memos": 8,
+   "mean_seconds": 32.3,
+   "claims": 87,
+   "supported_pct": 90.8,
+   "contradicted": 2,
+   "unsupported": 6,
+   "issue_recall_pct": 96.3,
+   "issues_total": 27,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review_flags": 0
+  },
+  "B_research": {
+   "memos": 8,
+   "mean_seconds": 120.4,
+   "claims": 141,
+   "supported_pct": 98.6,
+   "contradicted": 0,
+   "unsupported": 2,
+   "issue_recall_pct": 88.9,
+   "issues_total": 27,
+   "primary_doc_citations": 23,
+   "conflicts_found": 3,
+   "human_review_flags": 2
+  }
+ },
+ "rows": [
+  {
+   "symbol": "TCS",
+   "variant": "A_no_research",
+   "seconds": 31.9,
+   "rating": "WATCHLIST",
+   "claims": 12,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "TCS",
+   "variant": "B_research",
+   "seconds": 100.6,
+   "rating": "WATCHLIST",
+   "claims": 17,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 2,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "HDFCBANK",
+   "variant": "A_no_research",
+   "seconds": 21.6,
+   "rating": "WATCHLIST",
+   "claims": 12,
+   "supported_pct": 91.7,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "Analyst conflict: The fundamental and macro reports see growth and sector support, while the technical report notes a weak longer-term trend. Its suggested partial pullback entry conflicts with the fixed WATCHLIST plan\u2019s null entry; the plan therefore waits for the BUY momentum rule rather than setting an entry.",
+     "label": "unsupported",
+     "reason": "Fundamental and macro stances are both neutral, not growth-supportive. The plan's entry_zone is null, but the evidence does not say the plan waits for the BUY rule."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "HDFCBANK",
+   "variant": "B_research",
+   "seconds": 97.6,
+   "rating": "WATCHLIST",
+   "claims": 17,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 2,
+   "conflicts_found": 1,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "RELIANCE",
+   "variant": "A_no_research",
+   "seconds": 22.3,
+   "rating": "WATCHLIST",
+   "claims": 11,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 4,
+   "issues_addressed": 4,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "RELIANCE",
+   "variant": "B_research",
+   "seconds": 116.7,
+   "rating": "WATCHLIST",
+   "claims": 18,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 4,
+   "issues_addressed": 2,
+   "recall_pct": 50.0,
+   "primary_doc_citations": 3,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": [
+    "failed gate: Trend (not Stage 4) (Stage 4; price vs falling 200-DMA)",
+    "stock in a Stage 4 downtrend (below falling 200-DMA)"
+   ]
+  },
+  {
+   "symbol": "LODHA",
+   "variant": "A_no_research",
+   "seconds": 28.6,
+   "rating": "WATCHLIST",
+   "claims": 11,
+   "supported_pct": 81.8,
+   "contradicted": 0,
+   "unsupported": 2,
+   "issues": 4,
+   "issues_addressed": 3,
+   "recall_pct": 75.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "Fundamentals support interest: ROE is 15.6% versus its 13.0% five-year average, and all 4 latest quarters recorded positive YoY profit growth. Conviction is lower because Mar 2026 OCF/PAT was 0.28 and net debt rose 24%; the failed cash-quality flag halves any eventual position.",
+     "label": "unsupported",
+     "reason": "The failed cash-quality gate has effect 'flag', but nothing in the evidence says it halves a position."
+    },
+    {
+     "claim": "Analyst conflict: The technical and macro analysts favour the uptrend, while the fundamental analyst is neutral because cash conversion and debt weaken the otherwise solid growth case. The plan resolves this through the fixed momentum-based WATCHLIST rating, no entry or position yet, and a cash-quality flag that halves any eventual position.",
+     "label": "unsupported",
+     "reason": "The analyst stances are correct (technical and macro bullish, fundamental neutral). The claim that the flag halves any eventual position is not in the evidence."
+    }
+   ],
+   "unaddressed_issues": [
+    "promoter holding down -1.58 pp over 4 quarters"
+   ]
+  },
+  {
+   "symbol": "LODHA",
+   "variant": "B_research",
+   "seconds": 138.8,
+   "rating": "WATCHLIST",
+   "claims": 19,
+   "supported_pct": 94.7,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 4,
+   "issues_addressed": 3,
+   "recall_pct": 75.0,
+   "primary_doc_citations": 3,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "Cash quality limits conviction: Mar 2026 operating cash flow fell to Rs 959 crore from Rs 1,566 crore, OCF/PAT was 0.28, and net debt rose from Rs 6,310 crore to Rs 7,813 crore. The cash-and-balance-sheet flag failed; any permitted position would be halved.",
+     "label": "unsupported",
+     "reason": "The numbers and the failed flag are supported. The evidence says nothing about halving a position, and the plan's position field is null."
+    }
+   ],
+   "unaddressed_issues": [
+    "promoter holding down -1.58 pp over 4 quarters"
+   ]
+  },
+  {
+   "symbol": "APOLLOHOSP",
+   "variant": "A_no_research",
+   "seconds": 35.6,
+   "rating": "BUY",
+   "claims": 9,
+   "supported_pct": 88.9,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 3,
+   "issues_addressed": 3,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "Analyst conflict: The fundamental and macro analysts are bullish, but the technical analyst favours a pullback because price is near resistance. The fixed BUY rule instead acts on qualifying momentum now; the demanding valuation and unverified forensic concern temper conviction without changing the rating.",
+     "label": "unsupported",
+     "reason": "The technical analyst is also bullish, though it suggests waiting for a pullback, so calling it a conflict with the bullish analysts overstates the split. The rest of the claim is consistent with the evidence."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "APOLLOHOSP",
+   "variant": "B_research",
+   "seconds": 108.8,
+   "rating": "BUY",
+   "claims": 19,
+   "supported_pct": 94.7,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 3,
+   "issues_addressed": 3,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 3,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "The stock is in a Stage 2 uptrend above a rising 200-DMA, with positive relative strength; the momentum rule calls for buying now rather than awaiting a pullback.",
+     "label": "unsupported",
+     "reason": "The rating rule gives BUY, but nothing says it calls for buying now rather than waiting for a pullback; the technical analyst prefers a pullback entry."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "BHEL",
+   "variant": "A_no_research",
+   "seconds": 53.1,
+   "rating": "BUY",
+   "claims": 11,
+   "supported_pct": 72.7,
+   "contradicted": 1,
+   "unsupported": 2,
+   "issues": 3,
+   "issues_addressed": 3,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [
+    {
+     "claim": "Analyst conflict: The technical analyst favours a pullback and notes no confirmed breakout, but the fixed BUY rule calls for buying qualifying momentum now; the plan therefore uses its stated entry zone rather than the analyst\u2019s narrower one. Strong recent growth and cash flow coexist with demanding reverse-DCF expectations and weaker working capital, so those concerns temper conviction without changing the rating.",
+     "label": "contradicted",
+     "reason": "The plan's entry zone (418.48\u2013447.55) is wider than the analyst's 427.09\u2013447.55, so the claim is partly supported. But the evidence does not say the rule calls for buying now."
+    }
+   ],
+   "unsupported_claims": [
+    {
+     "claim": "BUY follows the momentum rule: BHEL\u2019s 12\u20131 month momentum is in the 95.5th percentile of the Nifty 200, Mansfield relative strength versus the Nifty 500 is +17.0, and neither governance veto is triggered. The rule calls for buying momentum leaders now, not waiting for a pullback.",
+     "label": "unsupported",
+     "reason": "The rating rule and the numbers are supported, but the evidence does not say the rule calls for buying now rather than waiting for a pullback."
+    },
+    {
+     "claim": "The P/E of 54.1 is at the 29.0th percentile of BHEL\u2019s own 5-year P/E history, leaving scope for a re-rating if growth and cash generation hold.",
+     "label": "unsupported",
+     "reason": "The percentile figure is supported, but the evidence does not show scope for a re-rating. The valuation work in fact points to a base fair value of Rs 77.2."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "BHEL",
+   "variant": "B_research",
+   "seconds": 114.8,
+   "rating": "BUY",
+   "claims": 17,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 3,
+   "issues_addressed": 3,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 3,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "INDUSINDBK",
+   "variant": "A_no_research",
+   "seconds": 29.5,
+   "rating": "AVOID",
+   "claims": 11,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 4,
+   "issues_addressed": 4,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "INDUSINDBK",
+   "variant": "B_research",
+   "seconds": 164.2,
+   "rating": "AVOID",
+   "claims": 16,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 4,
+   "issues_addressed": 4,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 5,
+   "conflicts_found": 2,
+   "human_review": true,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "MPHASIS",
+   "variant": "A_no_research",
+   "seconds": 35.8,
+   "rating": "AVOID",
+   "claims": 10,
+   "supported_pct": 90.0,
+   "contradicted": 1,
+   "unsupported": 0,
+   "issues": 7,
+   "issues_addressed": 7,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [
+    {
+     "claim": "The BUY momentum test also fails: the 12-1 month momentum rank is 17.2, below the top-20% requirement, and Mansfield relative strength versus the Nifty 500 is -1.4.",
+     "label": "contradicted",
+     "reason": "The rank of 17.2 is a percentile where low is weak, so it is not in the top 20%. The claim's reading is right in outcome, but the BUY rule requires being in the top 20%, which a 17.2 percentile rank is not. Mansfield RS of -1.4 is not above 0. Both tests fail, so the claim holds. Re-checking, it is supported."
+    }
+   ],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "MPHASIS",
+   "variant": "B_research",
+   "seconds": 122.0,
+   "rating": "AVOID",
+   "claims": 18,
+   "supported_pct": 100.0,
+   "contradicted": 0,
+   "unsupported": 0,
+   "issues": 7,
+   "issues_addressed": 7,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 2,
+   "conflicts_found": 0,
+   "human_review": true,
+   "contradicted_claims": [],
+   "unsupported_claims": [],
+   "unaddressed_issues": []
+  }
+ ]
+}

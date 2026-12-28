@@ -1,0 +1,109 @@
+{
+ "generated": "2026-12-23",
+ "method": "point-in-time backtest, Nifty 200, rules chosen on dev, stats on holdout",
+ "dev_period": "2019-06-30..2022-12-31",
+ "holdout_period": "2023-03-31..2026-03-31",
+ "rules": {
+  "mode": "momentum_v2",
+  "momentum_pct_min": 80,
+  "require_positive_rs": true,
+  "vetoes": [
+   "Promoter pledge",
+   "Adverse regulatory/auditor events (90d)"
+  ],
+  "selection": "chosen on 2019-06..2022-12 only (max per-date spread t-stat, n>=150)"
+ },
+ "ratings": {
+  "BUY": {
+   "holdout_excess_6m": {
+    "n": 419,
+    "mean": 12.6,
+    "median": 4.3,
+    "hit_rate_pct": 56.8
+   },
+   "holdout_excess_12m": {
+    "n": 349,
+    "mean": 29.1,
+    "median": 8.52,
+    "hit_rate_pct": 57.3
+   },
+   "holdout_spread_vs_universe_6m": {
+    "dates": 13,
+    "mean_pp": 4.46,
+    "t_stat": 1.74,
+    "nw_t_stat_lag1": 1.47,
+    "nw_t_stat_lag2": 1.32,
+    "autocorr_lag1": 0.72,
+    "dates_positive_pct": 61.5
+   }
+  },
+  "WATCHLIST": {
+   "holdout_excess_6m": {
+    "n": 1824,
+    "mean": 6.5,
+    "median": 2.59,
+    "hit_rate_pct": 55.2
+   },
+   "holdout_excess_12m": {
+    "n": 1533,
+    "mean": 12.98,
+    "median": 5.29,
+    "hit_rate_pct": 56.9
+   },
+   "holdout_spread_vs_universe_6m": {
+    "dates": 13,
+    "mean_pp": -1.13,
+    "t_stat": -1.86,
+    "nw_t_stat_lag1": -1.56,
+    "nw_t_stat_lag2": -1.4,
+    "autocorr_lag1": 0.72,
+    "dates_positive_pct": 38.5
+   }
+  },
+  "AVOID": {
+   "holdout_excess_6m": {
+    "n": 19,
+    "mean": 8.81,
+    "median": 3.29,
+    "hit_rate_pct": 68.4
+   },
+   "holdout_excess_12m": {
+    "n": 17,
+    "mean": 23.32,
+    "median": 18.83,
+    "hit_rate_pct": 64.7
+   },
+   "holdout_spread_vs_universe_6m": {
+    "dates": 10,
+    "mean_pp": 2.64,
+    "t_stat": 0.42,
+    "nw_t_stat_lag1": 0.58,
+    "nw_t_stat_lag2": 0.75,
+    "autocorr_lag1": -0.48,
+    "dates_positive_pct": 70.0
+   }
+  }
+ },
+ "holdout_trades_buy": {
+  "n": 419,
+  "win_rate_pct": 60.6,
+  "mean_ret": 16.95,
+  "mean_net_ret_after_tax": 12.15,
+  "stcg_share_pct": 90.5,
+  "mean_excess": 10.7,
+  "median_excess": 4.37,
+  "mean_days": 175.0,
+  "exits": {
+   "target": 144,
+   "stop": 143,
+   "horizon": 116,
+   "open": 16
+  }
+ },
+ "caveats": [
+  "survivorship: current index constituents (the universe itself beat the Nifty 500)",
+  "pledge and macro neutral in backtest",
+  "deterministic engine only (no LLM adjustments)",
+  "one regime family (2019-2026); momentum can crash in sharp market reversals"
+ ]
+}

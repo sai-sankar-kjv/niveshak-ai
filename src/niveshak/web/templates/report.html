@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ memo.symbol }} · {{ memo.rating.value }} · Niveshak{% endblock %}
+{% block topbar_title %}{{ memo.symbol }} · {{ memo.name or 'Equity Memo' }}{% endblock %}
+{% block topbar_sub %}{{ memo.industry or 'NSE/BSE' }} · As of {{ memo.as_of }} · {{ 'Full Audit Report' if mode == 'long' else 'Short Investor Summary' }}{% endblock %}
+{% block content %}
+<div class="report-bar no-print">
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <a class="btn btn-ghost btn-sm" href="/">← All Reports</a>
+    <div class="seg-switch" role="tablist" aria-label="Report detail level">
+      <a href="/reports/{{ day }}/{{ memo.symbol }}?format=short" class="{{ 'active' if mode != 'long' else '' }}">Short Summary</a>
+      <a href="/reports/{{ day }}/{{ memo.symbol }}?format=long" class="{{ 'active' if mode == 'long' else '' }}">Full Audit (Long)</a>
+    </div>
+  </div>
+  <span class="mono small muted">{{ memo.symbol }} · {{ day }}</span>
+</div>
+{{ body | safe }}
+{% endblock %}

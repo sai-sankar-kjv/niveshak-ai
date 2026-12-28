@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Data &amp; LLM Health · Niveshak{% endblock %}
+{% block topbar_title %}Data &amp; LLM Health{% endblock %}
+{% block topbar_sub %}Model readiness &amp; provider circuit-breaker telemetry across Yahoo, Screener, NSE, News &amp; Macro{% endblock %}
+{% block content %}
+
+{% set llm_ready_n = llm | selectattr('2') | list | length %}
+{% set open_circuits = rows | selectattr('open_until') | list | length %}
+{% set failing_n = rows | selectattr('consecutive_failures', 'gt', 0) | list | length %}
+{% set healthy_n = rows | length - failing_n %}
+
+<section class="kpi-grid">
+  <div class="kpi-card {{ 'ok' if llm_ready_n == (llm | length) else 'warn' }}">
+    <div class="kpi-top">
+      <span class="kpi-label">LLM Models Ready</span>
+      <span class="dot {{ 'ok' if llm_ready_n == (llm | length) else 'warn' }}"></span>
+    </div>
+    <div class="kpi-value">{{ llm_ready_n }}/{{ llm | length }}</div>
+    <div class="kpi-foot">Quick &amp; Deep agent tiers</div>
+  </div>
+
+  <div class="kpi-card ok">
+    <div class="kpi-top"><span class="kpi-label">Healthy Providers</span></div>
+    <div class="kpi-value pos">{{ healthy_n }}</div>
+    <div class="kpi-foot">Zero consecutive failures</div>
+  </div>
+
+  <div class="kpi-card {{ 'warn' if failing_n else 'ok' }}">
+    <div class="kpi-top"><span class="kpi-label">Degraded / Errors</span></div>
+    <div class="kpi-value {{ 'neg' if failing_n else '' }}">{{ failing_n }}</div>
+    <div class="kpi-foot">Providers with recent error streak</div>
+  </div>
+
+  <div class="kpi-card {{ 'bad' if open_circuits else 'ok' }}">
+    <div class="kpi-top"><span class="kpi-label">Open Circuits</span></div>
+    <div class="kpi-value {{ 'neg' if open_circuits else '' }}">{{ open_circuits }}</div>
+    <div class="kpi-foot">{{ 'Skipped during cooldown' if open_circuits else 'All circuits closed' }}</div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>LLM Models</h2>
+      <div class="card-sub">Active model configuration from <code>config/settings.yaml</code> &amp; environment overrides</div>
+    </div>
+  </div>
+  <div class="book-grid" style="margin-bottom:0">
+    {% for role, model, ok, why in llm %}
+    <div class="book-card">
+      <div class="book-card-head" style="margin-bottom:6px">
+        <span class="kpi-label">{{ role | replace('_', ' ') }}</span>
+        <span class="pill {{ 'ok' if ok else 'bad' }}">{{ 'ready' if ok else why }}</span>
+      </div>
+      <div class="mono" style="font-size:14px;font-weight:700;word-break:break-all">{{ model }}</div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card" data-filter-root>
+  <div class="card-head">
+    <div>
+      <h2>Data Providers &amp; Circuit Breakers</h2>
+      <div class="card-sub">Stale-on-error fallback protects pipelines whenever an upstream feed trips</div>
+    </div>
+    <span class="muted small mono" data-filter-count>{{ rows | length }} of {{ rows | length }}</span>
+  </div>
+
+  {% if rows %}
+  <div class="toolbar">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input type="text" data-filter-search placeholder="Filter provider or error message…">
+    </div>
+    <div class="filter-pills">
+      <button type="button" class="f-pill active" data-filter-group="status" data-filter-val="all">All ({{ rows | length }})</button>
+      <button type="button" class="f-pill" data-filter-group="status" data-filter-val="healthy">Healthy ({{ healthy_n }})</button>
+      <button type="button" class="f-pill" data-filter-group="status" data-filter-val="degraded">Issues ({{ failing_n }})</button>
+      <button type="button" class="f-pill" data-filter-group="status" data-filter-val="open">Circuit Open ({{ open_circuits }})</button>
+    </div>
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead>
+        <tr>
+          <th data-sort="str">Provider</th>
+          <th data-sort="str">State</th>
+          <th data-sort="num" class="t-right">Failures</th>
+          <th>Circuit Open Until</th>
+          <th data-sort="str">Last OK</th>
+          <th>Last Error</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for h in rows %}
+        {% set st_val = 'open' if h.open_until else ('degraded' if h.consecutive_failures > 0 else 'healthy') %}
+        <tr data-filter-item data-status="{{ st_val }}{{ '|degraded' if st_val == 'open' else '' }}" data-search="{{ h.provider }} {{ h.last_error or '' }} {{ st_val }}">
+          <td class="mono" data-val="{{ h.provider }}"><b>{{ h.provider }}</b></td>
+          <td data-val="{{ st_val }}">
+            <span class="pill {{ 'bad' if st_val == 'open' else ('warn' if st_val == 'degraded' else 'ok') }}">
+              {{ 'circuit open' if st_val == 'open' else ('degraded' if st_val == 'degraded' else 'healthy') }}
+            </span>
+          </td>
+          <td class="t-right mono" data-val="{{ h.consecutive_failures }}">{{ h.consecutive_failures }}</td>
+          <td class="mono muted">{{ h.open_until or '–' }}</td>
+          <td class="mono muted" data-val="{{ h.last_ok or '' }}">{{ h.last_ok or '–' }}</td>
+          <td class="neg" style="max-width:380px;word-break:break-word">{{ (h.last_error or '')[:180] or '–' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div data-filter-empty class="empty-state" style="display:none">No providers match your filter.</div>
+  </div>
+  {% else %}
+  <p class="muted small" style="margin:0">No provider calls recorded yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

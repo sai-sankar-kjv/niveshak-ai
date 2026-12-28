@@ -1,0 +1,441 @@
+{% extends "base.html" %}
+{% block title %}Portfolio X-Ray &amp; Tax Plan · Niveshak{% endblock %}
+{% block topbar_title %}Portfolio X-Ray &amp; Tax Plan{% endblock %}
+{% block topbar_sub %}Live P&amp;L, Ledoit-Wolf risk attribution, Brinson-Fachler decomposition, India stress replay &amp; FY tax planner{% endblock %}
+{% block content %}
+
+{% if not has_portfolio %}
+<section class="card empty-state">
+  <h2>Portfolio X-Ray</h2>
+  <p class="muted">Create <code>portfolio.yaml</code> (see <code>portfolio.example.yaml</code>) to unlock live P&amp;L, Brinson attribution, Ledoit-Wolf correlations, drawdown stats, and Indian FY tax-harvesting.</p>
+</section>
+{% else %}
+
+{% set total_cap = (diag.total_value or 0) + (diag.cash or 0) %}
+<section class="kpi-grid">
+  <div class="kpi-card accent">
+    <div class="kpi-top">
+      <span class="kpi-label">Invested Equity</span>
+      <span class="pill info">{{ diag.invested_pct }}% deployed</span>
+    </div>
+    <div class="kpi-value">₹{{ diag.total_value | inr(0) }}</div>
+    <div class="score-bar accent" style="margin-top:4px"><span style="width:{{ [diag.invested_pct or 0, 100] | min }}%"></span></div>
+    <div class="kpi-foot">Cash ₹{{ diag.cash | inr(0) }} · Total ₹{{ total_cap | inr(0) }}</div>
+  </div>
+
+  <div class="kpi-card {{ 'ok' if diag.unrealised_pnl_rs >= 0 else 'bad' }}">
+    <div class="kpi-top">
+      <span class="kpi-label">Unrealised P&amp;L</span>
+      <span class="pill {{ 'ok' if diag.unrealised_pnl_rs >= 0 else 'bad' }}">{{ '%+.2f' % diag.unrealised_pnl_pct }}%</span>
+    </div>
+    <div class="kpi-value {{ 'pos' if diag.unrealised_pnl_rs >= 0 else 'neg' }}">
+      {{ '+' if diag.unrealised_pnl_rs >= 0 else '' }}₹{{ diag.unrealised_pnl_rs | inr(0) }}
+    </div>
+    <div class="kpi-foot">{{ diag.holdings | length }} holdings · As of {{ diag.as_of }}</div>
+  </div>
+
+  <div class="kpi-card">
+    <div class="kpi-top">
+      <span class="kpi-label">Risk &amp; Beta</span>
+      {% if diag.portfolio_beta is not none %}<span class="pill neutral">β {{ diag.portfolio_beta }}</span>{% endif %}
+    </div>
+    <div class="kpi-value">{{ (diag.portfolio_vol_pct ~ '%') if diag.portfolio_vol_pct is not none else '–' }}</div>
+    <div class="kpi-foot">
+      Ann. Volatility · Div. Ratio <b>{{ diag.diversification_ratio if diag.diversification_ratio is not none else '–' }}</b>
+    </div>
+  </div>
+
+  <div class="kpi-card">
+    <div class="kpi-top">
+      <span class="kpi-label">Effective Breadth (N)</span>
+      {% if diag.shrinkage_alpha is not none %}<span class="pill neutral">LW α={{ diag.shrinkage_alpha }}</span>{% endif %}
+    </div>
+    <div class="kpi-value">{{ diag.effective_n_weights if diag.effective_n_weights is not none else '–' }}</div>
+    <div class="kpi-foot">Eigen N: <b>{{ diag.effective_n_eigen if diag.effective_n_eigen is not none else '–' }}</b> independent bets</div>
+  </div>
+</section>
+
+{% if diag.warnings %}
+<div class="callout warn">
+  <b>Portfolio Warnings ({{ diag.warnings | length }})</b>
+  <ul style="margin:6px 0 0;padding-left:18px">
+    {% for w in diag.warnings %}<li>{{ w }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{# Aggregate sector allocation for donut chart #}
+{% set ns = namespace(sectors={}) %}
+{% for h in diag.holdings %}
+  {% set sec = h.industry or 'Other' %}
+  {% if sec in ns.sectors %}
+    {% set _ = ns.sectors.__setitem__(sec, {'weight': ns.sectors[sec]['weight'] + (h.weight_pct or 0), 'count': ns.sectors[sec]['count'] + 1}) %}
+  {% else %}
+    {% set _ = ns.sectors.__setitem__(sec, {'weight': (h.weight_pct or 0), 'count': 1}) %}
+  {% endif %}
+{% endfor %}
+<script type="application/json" id="portfolio-chart-data">
+{
+  "sectors": [
+    {% for sname, sinfo in ns.sectors.items() | sort(attribute='1.weight', reverse=true) %}
+      {"name": {{ sname | tojson }}, "weight": {{ sinfo.weight | round(2) }}, "count": {{ sinfo.count }}}{{ "," if not loop.last }}
+    {% endfor %}
+  ],
+  "holdings": [
+    {% for h in diag.holdings | sort(attribute='weight_pct', reverse=true) %}
+      {"symbol": {{ h.symbol | tojson }}, "weight": {{ (h.weight_pct or 0) | round(2) }}, "risk": {{ h.risk_contrib_pct | round(2) if h.risk_contrib_pct is not none else 'null' }}, "rp": {{ h.risk_parity_weight_pct | round(2) if h.risk_parity_weight_pct is not none else 'null' }}}{{ "," if not loop.last }}
+    {% endfor %}
+  ]
+}
+</script>
+
+<section class="viz-grid">
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <div>
+        <h2>Sector Allocation</h2>
+        <div class="card-sub">Hover any slice or row to inspect concentration</div>
+      </div>
+    </div>
+    <div id="sector-donut"></div>
+  </div>
+
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <div>
+        <h2>Capital Weight vs Risk Contribution</h2>
+        <div class="card-sub">Highlights holdings contributing disproportionate variance</div>
+      </div>
+      <div class="chart-legend-inline">
+        <span><i class="legend-swatch" style="background:#3b82f6"></i> Weight %</span>
+        <span><i class="legend-swatch" style="background:#10b981"></i> Risk %</span>
+        <span><i class="legend-swatch" style="background:#f43f5e"></i> Risk &gt;1.3× Wt</span>
+        <span><i class="legend-swatch" style="background:#8b5cf6"></i> RP Target %</span>
+      </div>
+    </div>
+    <div id="risk-weight-chart"></div>
+  </div>
+</section>
+
+<section class="card" data-filter-root>
+  <div class="card-head">
+    <div>
+      <h2>Portfolio X-Ray · Holdings Matrix ({{ diag.as_of }})</h2>
+      <div class="card-sub">Click headers to sort · Click symbols to open the latest research memo</div>
+    </div>
+    <span class="muted small mono" data-filter-count>{{ diag.holdings | length }} of {{ diag.holdings | length }}</span>
+  </div>
+
+  <div class="toolbar">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input type="text" data-filter-search placeholder="Filter symbol or industry…">
+    </div>
+    <div class="filter-pills">
+      <button type="button" class="f-pill active" data-filter-group="pnl" data-filter-val="all">All</button>
+      <button type="button" class="f-pill" data-filter-group="pnl" data-filter-val="gain">Winners</button>
+      <button type="button" class="f-pill" data-filter-group="pnl" data-filter-val="loss">Losers</button>
+    </div>
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead>
+        <tr>
+          <th data-sort="str">Symbol</th>
+          <th data-sort="num" class="t-right">Qty</th>
+          <th data-sort="num" class="t-right">Avg Cost</th>
+          <th data-sort="num" class="t-right">LTP</th>
+          <th data-sort="num" class="t-right">P&amp;L (₹ / %)</th>
+          <th data-sort="num" class="t-right">Wt %</th>
+          <th data-sort="num" class="t-right">Risk %</th>
+          <th data-sort="num" class="t-right">RP Wt %</th>
+          <th data-sort="num" class="t-right">Beta</th>
+          <th data-sort="num" class="t-right">Stop Gap</th>
+          <th data-sort="str">Tax</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for h in diag.holdings %}
+        {% set rlink = report_links.get(h.symbol) %}
+        <tr data-filter-item
+            data-pnl="{{ 'gain' if h.pnl_rs >= 0 else 'loss' }}"
+            data-search="{{ h.symbol }} {{ h.industry }} {{ h.ltcg_status }}">
+          <td data-val="{{ h.symbol }}">
+            {% if rlink %}
+              <a class="sym-link" href="{{ rlink }}">{{ h.symbol }}</a>
+            {% else %}
+              <span class="sym-link">{{ h.symbol }}</span>
+            {% endif %}
+            <span class="sub-text">{{ h.industry }}</span>
+          </td>
+          <td class="t-right mono num" data-val="{{ h.qty }}">{{ h.qty }}</td>
+          <td class="t-right mono num" data-val="{{ h.avg_cost }}">₹{{ h.avg_cost | inr }}</td>
+          <td class="t-right mono num" data-val="{{ h.price }}">₹{{ h.price | inr }}</td>
+          <td class="t-right mono num" data-val="{{ h.pnl_pct }}">
+            <span class="{{ 'pos' if h.pnl_rs >= 0 else 'neg' }}" style="font-weight:700">
+              {{ '{:+,.0f}'.format(h.pnl_rs) }}
+            </span>
+            <span class="sub-text {{ 'pos' if h.pnl_pct >= 0 else 'neg' }}">{{ '%+.1f' % h.pnl_pct }}%</span>
+          </td>
+          <td class="t-right mono num" data-val="{{ h.weight_pct }}">{{ '%.1f' % h.weight_pct }}%</td>
+          <td class="t-right mono num" data-val="{{ h.risk_contrib_pct if h.risk_contrib_pct is not none else -1 }}">
+            {{ '%.1f%%' % h.risk_contrib_pct if h.risk_contrib_pct is not none else '–' }}
+          </td>
+          <td class="t-right mono num" data-val="{{ h.risk_parity_weight_pct if h.risk_parity_weight_pct is not none else -1 }}">
+            {{ '%.1f%%' % h.risk_parity_weight_pct if h.risk_parity_weight_pct is not none else '–' }}
+          </td>
+          <td class="t-right mono num" data-val="{{ h.beta if h.beta is not none else -1 }}">
+            {{ h.beta if h.beta is not none else '–' }}
+          </td>
+          <td class="t-right mono num" data-val="{{ h.stop_gap_pct if h.stop_gap_pct is not none else -999 }}">
+            {% if h.stop_gap_pct is not none %}
+              <span class="pill {{ 'bad' if h.stop_gap_pct <= 3 else ('warn' if h.stop_gap_pct <= 7 else 'ok') }}">{{ '%+.1f%%' % h.stop_gap_pct }}</span>
+            {% else %}–{% endif %}
+          </td>
+          <td data-val="{{ h.ltcg_status }}">
+            <span class="pill {{ 'ok' if 'LTCG' in (h.ltcg_status or '') else 'neutral' }}">{{ h.ltcg_status }}</span>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div data-filter-empty class="empty-state" style="display:none">No holdings match your filter.</div>
+  </div>
+</section>
+
+{% if diag.brinson_summary %}
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Brinson-Fachler Attribution ({{ diag.brinson_summary.window_days }}d vs Nifty 500)</h2>
+      <div class="card-sub">Constant-weight lookback decomposing active return into sector allocation, stock selection &amp; interaction</div>
+    </div>
+    <span class="pill {{ 'ok' if diag.brinson_summary.active_return_pp >= 0 else 'bad' }}">
+      Active {{ '%+.2f' % diag.brinson_summary.active_return_pp }} pp
+    </span>
+  </div>
+
+  <div class="kpi-grid kpi-grid-5" style="margin-bottom:14px">
+    <div class="kpi-card">
+      <div class="kpi-label">Portfolio</div>
+      <div class="kpi-value" style="font-size:19px">{{ '%+.2f' % diag.brinson_summary.port_return_pct }}%</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Nifty 500</div>
+      <div class="kpi-value" style="font-size:19px">{{ '%+.2f' % diag.brinson_summary.bench_return_pct }}%</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Allocation</div>
+      <div class="kpi-value {{ 'pos' if diag.brinson_summary.allocation_pp >= 0 else 'neg' }}" style="font-size:19px">{{ '%+.2f' % diag.brinson_summary.allocation_pp }} pp</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Selection</div>
+      <div class="kpi-value {{ 'pos' if diag.brinson_summary.selection_pp >= 0 else 'neg' }}" style="font-size:19px">{{ '%+.2f' % diag.brinson_summary.selection_pp }} pp</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Interaction</div>
+      <div class="kpi-value" style="font-size:19px">{{ '%+.2f' % diag.brinson_summary.interaction_pp }} pp</div>
+    </div>
+  </div>
+
+  <script type="application/json" id="brinson-chart-data">
+    [{% for r in diag.brinson_sectors %}{"sector": {{ r.sector | tojson }}, "total": {{ r.total_pp | round(3) }}}{{ "," if not loop.last }}{% endfor %}]
+  </script>
+  <div id="brinson-chart" style="margin-bottom:14px"></div>
+
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead>
+        <tr><th>Sector</th><th class="t-right">Port Wt</th><th class="t-right">Bench Wt</th><th class="t-right">Port Ret</th><th class="t-right">Bench Ret</th><th class="t-right">Alloc</th><th class="t-right">Select</th><th class="t-right">Inter</th><th class="t-right">Total</th></tr>
+      </thead>
+      <tbody>
+        {% for r in diag.brinson_sectors %}
+        <tr>
+          <td><b>{{ r.sector }}</b></td>
+          <td class="t-right mono">{{ '%.1f' % r.port_weight_pct }}%</td>
+          <td class="t-right mono">{{ '%.1f' % r.bench_weight_pct }}%</td>
+          <td class="t-right mono">{{ '%+.1f' % r.port_ret_pct }}%</td>
+          <td class="t-right mono">{{ '%+.1f' % r.bench_ret_pct }}%</td>
+          <td class="t-right mono">{{ '%+.2f' % r.allocation_pp }}</td>
+          <td class="t-right mono">{{ '%+.2f' % r.selection_pp }}</td>
+          <td class="t-right mono">{{ '%+.2f' % r.interaction_pp }}</td>
+          <td class="t-right mono"><b class="{{ 'pos' if r.total_pp >= 0 else 'neg' }}">{{ '%+.2f' % r.total_pp }}</b></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if diag.stress_scenarios %}
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Drawdown &amp; India Stress Replay</h2>
+      <div class="card-sub">Constant-weight lookback on current holdings across historical Indian market drawdowns</div>
+    </div>
+  </div>
+
+  {% if diag.drawdown %}
+  <div class="kpi-grid kpi-grid-5" style="margin-bottom:14px">
+    <div class="kpi-card bad">
+      <div class="kpi-label">Max Drawdown ({{ diag.drawdown.window_days }}d)</div>
+      <div class="kpi-value neg" style="font-size:19px">{{ diag.drawdown.max_drawdown_pct }}%</div>
+      <div class="kpi-foot">{{ diag.drawdown.peak_date }} → {{ diag.drawdown.trough_date }}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Current DD</div>
+      <div class="kpi-value" style="font-size:19px">{{ diag.drawdown.current_drawdown_pct }}%</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Longest Underwater</div>
+      <div class="kpi-value" style="font-size:19px">{{ diag.drawdown.longest_underwater_days }}d</div>
+    </div>
+    <div class="kpi-card ok">
+      <div class="kpi-label">Sharpe Ratio</div>
+      <div class="kpi-value" style="font-size:19px">{{ diag.drawdown.sharpe if diag.drawdown.sharpe is not none else '–' }}</div>
+    </div>
+    <div class="kpi-card ok">
+      <div class="kpi-label">Sortino Ratio</div>
+      <div class="kpi-value" style="font-size:19px">{{ diag.drawdown.sortino if diag.drawdown.sortino is not none else '–' }}</div>
+    </div>
+  </div>
+  {% endif %}
+
+  <script type="application/json" id="stress-chart-data">
+    [{% for sc in diag.stress_scenarios %}{"name": {{ sc.name | tojson }}, "port": {{ sc.portfolio_ret_pct | round(2) }}, "bench": {{ sc.bench_ret_pct | round(2) if sc.bench_ret_pct is not none else 'null' }}}{{ "," if not loop.last }}{% endfor %}]
+  </script>
+  <div class="chart-legend-inline" style="margin-bottom:10px">
+    <span><i class="legend-swatch" style="background:var(--neg)"></i> Portfolio Return</span>
+    <span><i class="legend-swatch" style="background:var(--muted)"></i> Nifty 500 Benchmark</span>
+  </div>
+  <div id="stress-chart" style="margin-bottom:14px"></div>
+
+  <div class="tbl-wrap">
+    <table class="tbl small">
+      <thead>
+        <tr><th>Scenario</th><th>Window</th><th class="t-right">Portfolio</th><th class="t-right">Nifty 500</th><th class="t-right">Est. ₹ Impact</th><th class="t-right">Coverage</th></tr>
+      </thead>
+      <tbody>
+        {% for sc in diag.stress_scenarios %}
+        <tr>
+          <td><b>{{ sc.name }}</b></td>
+          <td class="mono muted">{{ sc.start_date }} .. {{ sc.end_date }}</td>
+          <td class="t-right mono {{ 'pos' if sc.portfolio_ret_pct >= 0 else 'neg' }}"><b>{{ '%+.1f' % sc.portfolio_ret_pct }}%</b></td>
+          <td class="t-right mono muted">{{ '%+.1f%%' % sc.bench_ret_pct if sc.bench_ret_pct is not none else '–' }}</td>
+          <td class="t-right mono {{ 'pos' if sc.est_rupee_impact >= 0 else 'neg' }}">₹{{ '{:+,.0f}'.format(sc.est_rupee_impact) }}</td>
+          <td class="t-right mono muted">{{ sc.covered_holdings }}/{{ sc.total_holdings }} ({{ '%.0f' % sc.covered_weight_pct }}%)</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if tax_plan %}
+{% set used_ex = (tax_plan.ltcg_exemption_total or 0) - (tax_plan.ltcg_exemption_left or 0) %}
+{% set rem_pct = ((tax_plan.ltcg_exemption_left / tax_plan.ltcg_exemption_total * 100) if tax_plan.ltcg_exemption_total else 0) | round(1) %}
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Indian FY Tax Plan ({{ tax_plan.fy_label }})</h2>
+      <div class="card-sub">Effective STCG {{ tax_plan.eff_stcg_rate_pct }}% · LTCG {{ tax_plan.eff_ltcg_rate_pct }}% · FIFO lot-level optimisation</div>
+    </div>
+    <span class="pill {{ 'warn' if tax_plan.days_to_fy_end <= 45 else 'info' }}">{{ tax_plan.days_to_fy_end }}d to {{ tax_plan.fy_end }}</span>
+  </div>
+
+  <div class="callout" style="margin-bottom:14px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <span><b>Remaining ₹1.25L LTCG Tax-Free Allowance:</b> ₹{{ tax_plan.ltcg_exemption_left | inr(0) }} of ₹{{ tax_plan.ltcg_exemption_total | inr(0) }}</span>
+      <span class="mono small muted">{{ rem_pct }}% available · Used ₹{{ used_ex | inr(0) }}</span>
+    </div>
+    <div class="score-bar ok" style="margin-top:8px;height:8px"><span style="width:{{ [rem_pct, 100] | min }}%"></span></div>
+  </div>
+
+  {% if tax_plan.ltcg_harvest %}
+  <h3 style="margin-bottom:8px">LTCG Gain-Harvesting <span class="pill ok">Est. Net Benefit ₹{{ tax_plan.ltcg_harvest_total_net_benefit | inr(0) }}</span></h3>
+  <div class="tbl-wrap" style="margin-bottom:14px">
+    <table class="tbl small">
+      <thead><tr><th>Symbol</th><th>Buy Date</th><th class="t-right">Qty</th><th class="t-right">Gain</th><th class="t-right">RT Cost</th><th class="t-right">Net Benefit</th></tr></thead>
+      <tbody>
+        {% for x in tax_plan.ltcg_harvest %}
+        <tr>
+          <td class="mono"><b>{{ x.symbol }}</b></td><td class="mono muted">{{ x.buy_date }}</td>
+          <td class="t-right mono">{{ x.harvest_qty }}/{{ x.total_qty }}</td>
+          <td class="t-right mono pos">₹{{ x.harvest_gain_rs | inr }}</td>
+          <td class="t-right mono muted">₹{{ x.round_trip_cost_rs | inr }}</td>
+          <td class="t-right mono pos"><b>₹{{ x.net_benefit_rs | inr }}</b></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if tax_plan.loss_harvest %}
+  <h3 style="margin-bottom:8px">Tax-Loss Harvesting <span class="pill info">STCL ₹{{ tax_plan.loss_harvest_total_stcl | inr(0) }} · LTCL ₹{{ tax_plan.loss_harvest_total_ltcl | inr(0) }}</span></h3>
+  <div class="tbl-wrap" style="margin-bottom:14px">
+    <table class="tbl small">
+      <thead><tr><th>Symbol</th><th>Type</th><th class="t-right">Qty</th><th class="t-right">Loss</th><th class="t-right">Tax Shield</th><th class="t-right">Net Benefit</th></tr></thead>
+      <tbody>
+        {% for x in tax_plan.loss_harvest %}
+        <tr>
+          <td class="mono"><b>{{ x.symbol }}</b></td><td><span class="pill neutral">{{ x.kind }}</span></td>
+          <td class="t-right mono">{{ x.qty }}</td>
+          <td class="t-right mono neg">₹{{ x.loss_rs | inr }}</td>
+          <td class="t-right mono pos">₹{{ x.est_tax_saved_rs | inr }}</td>
+          <td class="t-right mono pos"><b>₹{{ x.net_benefit_rs | inr }}</b></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if tax_plan.notes %}
+  <ul class="small muted" style="margin:6px 0 0">{% for n in tax_plan.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% endif %}
+{% endif %}
+
+{% if crowding %}
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Nifty 200 Momentum Crowding Gauge</h2>
+      <div class="card-sub">Measures valuation premium, sector concentration &amp; internal correlation of top-quintile momentum leaders</div>
+    </div>
+    <span class="pill {{ 'bad' if crowding.level == 'CROWDED' else ('warn' if crowding.level == 'ELEVATED' else 'ok') }}">
+      {{ crowding.level }} ({{ crowding.crowding_score }}/100)
+    </span>
+  </div>
+  <div class="viz-grid" style="align-items:center;margin-bottom:0">
+    <div id="crowding-gauge" data-score="{{ crowding.crowding_score }}" data-level="{{ crowding.level }}"></div>
+    <div>
+      <div class="kpi-grid kpi-grid-3" style="margin-bottom:10px">
+        <div class="kpi-card">
+          <div class="kpi-label">Top-Q Median P/E</div>
+          <div class="kpi-value" style="font-size:18px">{{ (crowding.top_median_pe ~ 'x') if crowding.top_median_pe is not none else '–' }}</div>
+          <div class="kpi-foot">{% if crowding.rest_median_pe is not none %}vs {{ crowding.rest_median_pe }}x{% if crowding.pe_premium_ratio is not none %} ({{ crowding.pe_premium_ratio }}×){% endif %}{% else %}Pre-filtered scan (rest P/E n/a){% endif %}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Top Sector</div>
+          <div class="kpi-value" style="font-size:18px">{{ (crowding.top_sector_pct ~ '%') if crowding.top_sector_pct is not none else '–' }}</div>
+          <div class="kpi-foot">{{ crowding.top_sector or '–' }}{% if crowding.sector_hhi is not none %} (HHI {{ crowding.sector_hhi }}){% endif %}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">63d / 252d Corr</div>
+          <div class="kpi-value" style="font-size:18px">{{ crowding.corr_63d if crowding.corr_63d is not none else '–' }} / {{ crowding.corr_252d if crowding.corr_252d is not none else '–' }}</div>
+          <div class="kpi-foot">Pairwise momentum corr</div>
+        </div>
+      </div>
+      <p class="small muted" style="margin:0">{{ crowding.guidance }}</p>
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

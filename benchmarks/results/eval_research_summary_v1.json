@@ -1,0 +1,575 @@
+{
+ "judge": "github_copilot/claude-sonnet-5.5",
+ "summary": {
+  "A_no_research": {
+   "memos": 8,
+   "mean_seconds": 26.4,
+   "claims": 88,
+   "supported_pct": 81.8,
+   "contradicted": 0,
+   "unsupported": 16,
+   "issue_recall_pct": 85.2,
+   "issues_total": 27,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review_flags": 0
+  },
+  "B_research": {
+   "memos": 8,
+   "mean_seconds": 84.0,
+   "claims": 139,
+   "supported_pct": 81.3,
+   "contradicted": 6,
+   "unsupported": 20,
+   "issue_recall_pct": 96.3,
+   "issues_total": 27,
+   "primary_doc_citations": 27,
+   "conflicts_found": 4,
+   "human_review_flags": 4
+  }
+ },
+ "rows": [
+  {
+   "symbol": "TCS",
+   "variant": "A_no_research",
+   "seconds": 32.0,
+   "rating": "WATCHLIST",
+   "claims": 11,
+   "supported_pct": 81.8,
+   "contradicted": 0,
+   "unsupported": 2,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "WATCHLIST, despite a composite score of 75.1: the 12\u20131 month momentum rank is 12.1, below the top-20% threshold required for BUY. Mansfield relative strength is positive at 0.1, and neither governance veto is triggered.",
+     "label": "unsupported",
+     "reason": "The composite score of 75.1 and the top-20% BUY threshold do not appear in the evidence. The momentum rank of 12.1, Mansfield RS of 0.1 and the passed vetoes are supported."
+    },
+    {
+     "claim": "Analyst conflict: The fundamental analyst is bullish on returns, cash flow and historical P/E, while the technical analyst sees only an early recovery. The technical report prefers a pullback and partial size, but the fixed WATCHLIST decision specifies no entry zone or position; momentum eligibility, not that proposed trade, governs the rating.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst reports or stances, and nothing on a preference for a pullback. The null entry zone and position and the WATCHLIST rating are supported. The claim that momentum eligibility governs the rating is not stated."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "TCS",
+   "variant": "B_research",
+   "seconds": 81.8,
+   "rating": "WATCHLIST",
+   "claims": 16,
+   "supported_pct": 50.0,
+   "contradicted": 3,
+   "unsupported": 5,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 2,
+   "conflicts_found": 1,
+   "human_review": false,
+   "contradicted_claims": [
+    {
+     "claim": "At Rs 2,533, the historical-growth DCF is Rs 2,196.4; the reverse DCF implies 8.6% annual EPS growth against 5.8% historical growth. The fixed plan retains Rs 2,533 as its entry reference, Rs 3,269.78\u20134,597.9 as its target zone, and a weekly close below the Rs 2,327.31 200-DMA as its stop rule over 6\u201312 months; it does not authorise the technical analyst\u2019s separate pullback entry zone. [V.base_dcf, V.reverse_dcf, F.fundamental.sales_cagr_3y]",
+     "label": "contradicted",
+     "reason": "The plan has entry_zone null, so it does not retain Rs 2,533 as an entry reference. The technical entry zone is 2489.73-2533. A weekly-close stop rule and 'pullback' zone are also not stated."
+    },
+    {
+     "claim": "The Rs 668 crore legal-claim settlement benefited the latest profit comparison, while the prior-year quarter carried Rs 1,135 crore of restructuring expenses. Neither the reported profit increase nor a headline claiming a profit decline should be treated as a clean measure of underlying growth: the reported consolidated profit rose to Rs 13,934 crore from Rs 12,131 crore. [A.20261008.5.p20, F.fundamental.profit_yoy_last_q]",
+     "label": "contradicted",
+     "reason": "In the filing the 668 settlement sits in the June-quarter column (17,944 PBT), not the latest quarter. The 1,135 restructuring sits in the Sep-2025 quarter column. The 12,131 prior profit is not in the evidence."
+    },
+    {
+     "claim": "Q2 profit growth includes a non-recurring legal-claim settlement of \u20b9668 crore. Consolidated profit was \u20b913,934 crore versus \u20b912,131 crore a year earlier; the prior-year quarter included \u20b91,135 crore of restructuring expenses, complicating the reported year-on-year comparison.",
+     "label": "contradicted",
+     "reason": "The 668 settlement sits in a different column from the latest quarter. The 12,131 prior-year figure is not in the evidence."
+    }
+   ],
+   "unsupported_claims": [
+    {
+     "claim": "WATCHLIST, despite a composite score of 74.8: the BUY rule requires momentum in the Nifty 200\u2019s top 20% and positive relative strength against the Nifty 500. Momentum ranks at the 12.1 percentile, and the 12-month relative return is -18.8 pp; no governance veto is detected. [F.technical.momentum_pct_rank, F.technical.rel_return_12m_pp]",
+     "label": "unsupported",
+     "reason": "The composite score of 74.8 and the BUY rule thresholds are not in the evidence. The percentile, the relative return and the absence of a veto are supported."
+    },
+    {
+     "claim": "The latest quarter does not settle that question. Management reported constant-currency revenue growth of 2.8% year on year and 0.5% sequentially, but described demand as selective and uneven and gave no specific guidance. Reported profit growth also reflects exceptional items in both comparison periods. [D.Oct2026.4, A.20261008.5.p20, F.fundamental.profit_yoy_last_q]",
+     "label": "unsupported",
+     "reason": "The 2.8% and 0.5% constant-currency growth figures and the 'selective and uneven' description are not in the evidence. The concall excerpt only says the company gives no specific guidance."
+    },
+    {
+     "claim": "The 200-DMA is still declining, long-term relative performance is weak, and management calls demand uneven. These limit conviction despite recent sector-relative improvement. [F.technical.sma200, F.technical.rel_return_12m_pp, D.Oct2026.4]",
+     "label": "unsupported",
+     "reason": "The 200-DMA slope of -0.9% per month and the weak 12-month relative return are supported. Management calling demand uneven is not in the evidence."
+    },
+    {
+     "claim": "Analyst conflict: The fundamental analyst favours business quality and a P/E discount; the bear case gives greater weight to uneven demand, exceptional-item-distorted profit growth and a DCF below price. The technical analyst prefers a pullback, but the fixed WATCHLIST decision and entry reference take precedence: strong fundamentals do not override the failed momentum requirement.",
+     "label": "unsupported",
+     "reason": "The analyst views and the momentum requirement are not in the evidence. The plan also has no entry reference."
+    },
+    {
+     "claim": "Q2 momentum improved but remains modest: management reported constant-currency revenue growth of 2.8% year-on-year and 0.5% sequentially, while describing the environment as selective and uneven; it provides no specific revenue or earnings guidance.",
+     "label": "unsupported",
+     "reason": "The constant-currency growth figures and the demand description are not in the evidence. Only the absence of specific guidance is supported."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "HDFCBANK",
+   "variant": "A_no_research",
+   "seconds": 24.7,
+   "rating": "WATCHLIST",
+   "claims": 11,
+   "supported_pct": 90.9,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "WATCHLIST, with a fixed composite score of 67.8: the BUY rule requires a momentum percentile of at least 80, positive relative strength and no governance veto. Mansfield RS is positive at 4.4 and the governance gates pass, but the momentum percentile is only 21.7.",
+     "label": "unsupported",
+     "reason": "The composite score of 67.8 and the BUY rule thresholds (percentile of at least 80) are not in the evidence. The RS of 4.4, the gates passing and the percentile of 21.7 are supported."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "HDFCBANK",
+   "variant": "B_research",
+   "seconds": 77.2,
+   "rating": "WATCHLIST",
+   "claims": 18,
+   "supported_pct": 83.3,
+   "contradicted": 1,
+   "unsupported": 2,
+   "issues": 1,
+   "issues_addressed": 1,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 2,
+   "conflicts_found": 1,
+   "human_review": true,
+   "contradicted_claims": [
+    {
+     "claim": "The peer table places HDFC Bank P/E at 16.7 versus a peer median of 17.9, while the fact sheet reports its P/E at a 13th percentile versus its five-year history; the relative peer discount does not eliminate the historical valuation concern.",
+     "label": "contradicted",
+     "reason": "A P/E at the 13th percentile of its five-year history means it is cheap versus its own history, so it is not a historical valuation concern."
+    }
+   ],
+   "unsupported_claims": [
+    {
+     "claim": "WATCHLIST, with a fixed composite score of 68.2: Mansfield relative strength is positive at 4.4 and governance vetoes pass, but the 12\u20131 month momentum percentile is 21.7, below the 80 required for BUY. The fixed horizon is 6\u201312 months.",
+     "label": "unsupported",
+     "reason": "The composite score of 68.2 and the 80 BUY threshold are not in the evidence. The other figures (rating, Mansfield 4.4, percentile 21.7, 6\u201312 month horizon) are supported."
+    },
+    {
+     "claim": "Analyst conflict: The technical and macro analysts see a supportive recovery, while the fundamental evidence and debate judge emphasise weak earnings conversion and valuation risk. The technical analyst prefers a pullback, but the fixed WATCHLIST decision specifies no entry zone; monitoring the momentum rule and the fixed stop takes precedence over that preference.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst views or debate judge. The plan's entry_zone is null, but the technical analyst's pullback preference is not documented."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "RELIANCE",
+   "variant": "A_no_research",
+   "seconds": 25.9,
+   "rating": "WATCHLIST",
+   "claims": 9,
+   "supported_pct": 88.9,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 4,
+   "issues_addressed": 4,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "WATCHLIST, with a composite score of 45.0: the 12\u20131 month momentum rank is 24.7, below the BUY threshold of 80, and Mansfield relative strength is -10.9. The stock does not qualify for a fresh entry.",
+     "label": "unsupported",
+     "reason": "The composite score of 45.0 and the BUY threshold of 80 do not appear in the evidence. The momentum rank (24.7), Mansfield RS (-10.9) and the no-fresh-entry note are supported."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "RELIANCE",
+   "variant": "B_research",
+   "seconds": 96.6,
+   "rating": "WATCHLIST",
+   "claims": 18,
+   "supported_pct": 83.3,
+   "contradicted": 2,
+   "unsupported": 1,
+   "issues": 4,
+   "issues_addressed": 4,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 4,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [
+    {
+     "claim": "Several quarters sustain the September 2026 profit improvement, establishing a stronger earnings trajectory.",
+     "label": "contradicted",
+     "reason": "Net profit was 20.6k to 23.2k in earlier quarters before 29.6k in Sep 2026, and was below Jun 2025's 30,783. Only one quarter shows the jump, so the trajectory is not established."
+    },
+    {
+     "claim": "Disclosed KG-D6 settlement terms establish a favourable financial impact; that impact cannot yet be assumed.",
+     "label": "contradicted",
+     "reason": "The terms are not disclosed in the evidence, and the claim contradicts itself. Impact is unverified."
+    }
+   ],
+   "unsupported_claims": [
+    {
+     "claim": "Cash conversion stays strong and net debt continues to decline, giving the diversified businesses room to invest.",
+     "label": "unsupported",
+     "reason": "Evidence shows a single Mar to Sep 2026 decline. 'Continues to decline' and the room to invest are not supported."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "LODHA",
+   "variant": "A_no_research",
+   "seconds": 19.8,
+   "rating": "WATCHLIST",
+   "claims": 11,
+   "supported_pct": 63.6,
+   "contradicted": 0,
+   "unsupported": 4,
+   "issues": 4,
+   "issues_addressed": 3,
+   "recall_pct": 75.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "WATCHLIST, despite a composite score of 82.4: 12\u20131 month momentum ranks at the 65.2 percentile, below the top-20% BUY requirement. Mansfield relative strength is positive at 16.3, and neither governance veto is triggered. The momentum rule determines the rating; fundamentals and valuation do not override it.",
+     "label": "unsupported",
+     "reason": "The composite score of 82.4 and the top-20% BUY rule are not in the evidence. The 65.2 percentile, Mansfield RS of 16.3 and the two vetoes passing are supported."
+    },
+    {
+     "claim": "Profit growth and returns support continued attention: the latest quarter\u2019s profit grew 28.4% YoY and ROE is 15.6%. Conviction is lower because Mar 2026 OCF/PAT was 0.28 and net debt rose 24%; the failed cash-and-balance-sheet flag would halve any eventual position.",
+     "label": "unsupported",
+     "reason": "The numbers match, but nothing says the failed flag would halve a position. The plan gives position null."
+    },
+    {
+     "claim": "Positive relative strength and a Stage 2 uptrend could persist if momentum improves enough to meet the BUY rule.",
+     "label": "unsupported",
+     "reason": "This is a forward-looking claim, and the BUY rule is not stated in the evidence."
+    },
+    {
+     "claim": "Analyst conflict: The technical analyst favours a pullback entry, but the fixed WATCHLIST decision assigns no entry zone or position, and a pullback cannot substitute for the required momentum rank. The fundamental analyst sees growth and a historical P/E discount, while weak cash conversion, rising debt and demanding reverse-DCF expectations keep conviction restrained.",
+     "label": "unsupported",
+     "reason": "The evidence has no analyst views, and the 'required momentum rank' is not stated. The pullback entry note, the null entry zone and the demanding reverse-DCF label are present."
+    }
+   ],
+   "unaddressed_issues": [
+    "promoter holding down -1.58 pp over 4 quarters"
+   ]
+  },
+  {
+   "symbol": "LODHA",
+   "variant": "B_research",
+   "seconds": 73.9,
+   "rating": "WATCHLIST",
+   "claims": 17,
+   "supported_pct": 76.5,
+   "contradicted": 0,
+   "unsupported": 4,
+   "issues": 4,
+   "issues_addressed": 3,
+   "recall_pct": 75.0,
+   "primary_doc_citations": 3,
+   "conflicts_found": 1,
+   "human_review": true,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "WATCHLIST despite a composite score of 82.4: momentum ranks at the 65.2 percentile, below the 80 required for BUY, although Mansfield relative strength is positive at 16.3. No governance veto is detected.",
+     "label": "unsupported",
+     "reason": "The composite score of 82.4 and the 80 percentile BUY threshold do not appear in the evidence. The other facts (65.2 percentile, Mansfield RS 16.3, no veto) are supported."
+    },
+    {
+     "claim": "The Stage 2 trend and positive relative strength support the case, but the stock has not broken resistance at Rs 1,340.24. The fixed plan has an entry of Rs 1,263.7, a target zone of Rs 1,970.18\u20132,362.04 and a weekly-close stop at Rs 1,052.29; WATCHLIST is not a pullback-buy instruction.",
+     "label": "unsupported",
+     "reason": "The plan shows entry_zone null, so a fixed entry of 1,263.7 is not given. The stop is listed as an invalidation price, but 'weekly-close' is not stated. Stage 2, the 1,340.24 resistance, no breakout and the target zone are supported."
+    },
+    {
+     "claim": "Analyst conflict: The technical and macro analysts see a supportive trend, relative strength and sector backdrop, while the fundamental analyst and debate judge focus on cash conversion, rising debt and demanding implied growth. The fixed WATCHLIST rating follows the momentum rule rather than either valuation or a suggested pullback entry; the failed cash-quality flag and unresolved debt reconciliation keep conviction lower.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst or debate-judge views and no momentum-rule rationale for the rating."
+    },
+    {
+     "claim": "Cash conversion is a real watchpoint: latest-year OCF/PAT is 0.28, and reported operating cash flow was Rs 959 crore in Mar 2026. Management says first-half FY27 operating cash flow was about INR 27 billion and expects full-year cash flow around INR 85 billion; this remains guidance, not a reported outcome.",
+     "label": "unsupported",
+     "reason": "The H1 FY27 OCF of about INR 27 billion and the full-year expectation of INR 85 billion are not in the evidence excerpts. Only Q1 OCF of INR 18.9 billion appears."
+    }
+   ],
+   "unaddressed_issues": [
+    "promoter holding down -1.58 pp over 4 quarters"
+   ]
+  },
+  {
+   "symbol": "APOLLOHOSP",
+   "variant": "A_no_research",
+   "seconds": 22.2,
+   "rating": "BUY",
+   "claims": 10,
+   "supported_pct": 80.0,
+   "contradicted": 0,
+   "unsupported": 2,
+   "issues": 3,
+   "issues_addressed": 1,
+   "recall_pct": 33.3,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "BUY follows the fixed momentum rule: 12\u20131 month momentum ranks at the 81.3rd percentile of the Nifty 200, relative strength against the Nifty 500 is positive, and neither governance veto is triggered. The composite score is 82.2.",
+     "label": "unsupported",
+     "reason": "The momentum percentile (81.3), positive RS and passed vetoes are supported, but the composite score of 82.2 appears nowhere in the evidence."
+    },
+    {
+     "claim": "Analyst conflict: The technical analyst prefers a pullback because resistance is close, but the fixed BUY rule buys qualifying momentum leaders now; the entry zone is not a condition to wait. Strong cash conversion and growth support the fundamental view, while the reverse DCF and unresolved accounting warning limit conviction without changing the rating.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst views or conflict; the technical entry note actually says to accumulate between the 50-DMA/1 ATR below and the current price."
+    }
+   ],
+   "unaddressed_issues": [
+    "red flag: promoter pledge 2.91% of promoter holding",
+    "promoter pledge 2.91%"
+   ]
+  },
+  {
+   "symbol": "APOLLOHOSP",
+   "variant": "B_research",
+   "seconds": 71.7,
+   "rating": "BUY",
+   "claims": 17,
+   "supported_pct": 88.2,
+   "contradicted": 0,
+   "unsupported": 2,
+   "issues": 3,
+   "issues_addressed": 3,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 4,
+   "conflicts_found": 0,
+   "human_review": true,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "BUY follows the fixed momentum rule: 12\u20131 month momentum ranks at the 81.3rd percentile of the Nifty 200, relative strength against the Nifty 500 is positive, and neither governance veto applies. The composite score is 82.2; the rule calls for buying now rather than waiting for a pullback.",
+     "label": "unsupported",
+     "reason": "Momentum rank 81.3, positive RS and passed vetoes are supported, but the composite score of 82.2 is not in the evidence."
+    },
+    {
+     "claim": "Analyst conflict: The fundamental analyst favours operating growth and cash conversion, while the debate judge gives greater weight to the growth demanded by valuation and unresolved disclosures; those concerns lower conviction but do not change the momentum-based BUY. The technical analyst prefers a pullback because a breakout is unconfirmed, but the fixed BUY rule calls for entry now, with the specified position and weekly-close stop.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst or debate-judge views."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "BHEL",
+   "variant": "A_no_research",
+   "seconds": 25.6,
+   "rating": "BUY",
+   "claims": 13,
+   "supported_pct": 76.9,
+   "contradicted": 0,
+   "unsupported": 3,
+   "issues": 3,
+   "issues_addressed": 3,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "BUY follows the fixed momentum rule: 12\u20131 month momentum is 52.6% at the 95.5 percentile, relative strength against the Nifty 500 is positive, and neither governance veto applies. The composite score is 75.0.",
+     "label": "unsupported",
+     "reason": "Momentum, rank (95.5), positive RS and passed vetoes are supported, but the composite score of 75.0 appears nowhere in the evidence."
+    },
+    {
+     "claim": "Operating momentum supports the thesis: Sep 2026 quarter sales rose 23.8% YoY and profit rose 118.9% YoY; three-year operating cash flow was Rs 4,316 crore. All stated position-halving flags pass.",
+     "label": "unsupported",
+     "reason": "Sales, profit and OCF figures are correct, but the evidence has no 'position-halving' flags; the gates only carry veto, flag and cap_watchlist effects."
+    },
+    {
+     "claim": "Analyst conflict: The technical analyst favours waiting for a pullback because resistance is close, but the fixed BUY rule buys momentum leaders now; the plan therefore retains the Rs 447.55 entry and Rs 388.33 weekly-close stop. Strong growth and cash generation coexist with modest returns and demanding implied growth, so those concerns limit conviction rather than change the rating.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst views favouring a pullback; the stated conflict is not documented."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "BHEL",
+   "variant": "B_research",
+   "seconds": 80.8,
+   "rating": "BUY",
+   "claims": 18,
+   "supported_pct": 83.3,
+   "contradicted": 0,
+   "unsupported": 3,
+   "issues": 3,
+   "issues_addressed": 3,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 5,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "BUY follows the fixed momentum rule: the stock\u2019s 12\u20131 month momentum rank is 95.5, relative strength against the Nifty 500 is positive overall, and neither governance veto applies. The composite score is 75.4; the plan buys now at Rs 447.55 rather than waiting for a pullback.",
+     "label": "unsupported",
+     "reason": "The composite score of 75.4 is not in the evidence. The momentum rank (95.5), positive Mansfield RS and passing vetoes are supported."
+    },
+    {
+     "claim": "Conviction is moderated by cash conversion deteriorating from -35 days in Mar 2023 to 151 days in Mar 2026, alongside rising inventory days and receivables. A technical-report warning also flags inconsistent interpretation of relative-strength measures. [T.ratios.Cash_Conversion_Cycle, T.ratios.Inventory_Days, T.other_assets.Trade_receivables]",
+     "label": "unsupported",
+     "reason": "The cash conversion cycle, inventory days and receivables figures are supported. The evidence contains no technical-report warning about inconsistent relative-strength interpretation."
+    },
+    {
+     "claim": "Analyst conflict: The technical analyst favours a pullback, but the fixed BUY rule buys qualifying momentum now; the fixed entry and stop govern execution. Fundamental and bear-side concerns about valuation, returns and collections remain risk considerations, not rating overrides.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst views or debate, including no technical analyst favouring a pullback."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "INDUSINDBK",
+   "variant": "A_no_research",
+   "seconds": 21.6,
+   "rating": "AVOID",
+   "claims": 12,
+   "supported_pct": 91.7,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 4,
+   "issues_addressed": 4,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "The composite score is 59.8, with strong technicals offset by weak fundamentals. The share is in Stage 2 above its rising 200-DMA, but ROE is 1.4% versus its 9.0% five-year average and three-year profit CAGR is -50.8%.",
+     "label": "unsupported",
+     "reason": "The composite score of 59.8 appears nowhere in the evidence. The other figures (Stage 2, ROE, CAGR) are supported."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "INDUSINDBK",
+   "variant": "B_research",
+   "seconds": 81.7,
+   "rating": "AVOID",
+   "claims": 17,
+   "supported_pct": 94.1,
+   "contradicted": 0,
+   "unsupported": 1,
+   "issues": 4,
+   "issues_addressed": 4,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 2,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "AVOID is a governance exclusion, not a return forecast: 32.71% of promoter holding is pledged, above the 20% veto limit. The fixed composite score is 59.5, but the veto controls the rating.",
+     "label": "unsupported",
+     "reason": "The pledge and the veto limit are supported, but the composite score of 59.5 appears nowhere in the evidence."
+    }
+   ],
+   "unaddressed_issues": []
+  },
+  {
+   "symbol": "MPHASIS",
+   "variant": "A_no_research",
+   "seconds": 39.0,
+   "rating": "AVOID",
+   "claims": 11,
+   "supported_pct": 81.8,
+   "contradicted": 0,
+   "unsupported": 2,
+   "issues": 7,
+   "issues_addressed": 6,
+   "recall_pct": 85.7,
+   "primary_doc_citations": 0,
+   "conflicts_found": 0,
+   "human_review": false,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "AVOID is a governance exclusion, not a return forecast: 100.0% of promoter holding is pledged against the 20% limit. The fixed composite score is 59.9, but fundamentals and valuation cannot override this veto.",
+     "label": "unsupported",
+     "reason": "The pledge veto (100% vs max 20%) is supported, but the composite score of 59.9 appears nowhere in the evidence."
+    },
+    {
+     "claim": "Analyst conflict: The fundamental analyst sees a growth rebound and respectable returns, while the technical analyst sees weak momentum and recommends waiting for a breakout. The plan resolves this by retaining AVOID because the promoter-pledge veto governs the rating; neither improving earnings nor a breakout alone removes it.",
+     "label": "unsupported",
+     "reason": "The evidence contains no analyst views. It supports only the AVOID rating, the pledge veto and the breakout entry note."
+    }
+   ],
+   "unaddressed_issues": [
+    "weak 12-1 momentum (percentile 17.2)"
+   ]
+  },
+  {
+   "symbol": "MPHASIS",
+   "variant": "B_research",
+   "seconds": 108.0,
+   "rating": "AVOID",
+   "claims": 18,
+   "supported_pct": 88.9,
+   "contradicted": 0,
+   "unsupported": 2,
+   "issues": 7,
+   "issues_addressed": 7,
+   "recall_pct": 100.0,
+   "primary_doc_citations": 5,
+   "conflicts_found": 1,
+   "human_review": true,
+   "contradicted_claims": [],
+   "unsupported_claims": [
+    {
+     "claim": "AVOID is a governance exclusion, not a return forecast: the reported pledge covers 100.0% of promoter holding, above the 20% limit. The composite score is 58.5; neither it nor the operating strengths overrides the veto.",
+     "label": "unsupported",
+     "reason": "Pledge 100% vs 20% max veto is supported, but the composite score of 58.5 appears nowhere in the evidence."
+    },
+    {
+     "claim": "Growth accelerated in Q2: management reported direct revenue growth of 11.3% year-on-year and BFS growth of 15.0% year-on-year, with flat sequential EBIT margin. This is a positive near-term operating signal, though management\u2019s cash-flow normalization remains to be demonstrated in subsequent results.",
+     "label": "unsupported",
+     "reason": "The 11.3% direct revenue growth and 15.0% BFS growth figures are not in the evidence."
+    }
+   ],
+   "unaddressed_issues": []
+  }
+ ]
+}
