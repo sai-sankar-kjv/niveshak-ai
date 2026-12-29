@@ -448,3 +448,61 @@ def test_watch_buy_now_not_auto_bought_and_candidate_sector_diversity_cap(tmp_pa
     assert ecfg["llm_budget"]["max_deep_research_per_evening"] == 5
     assert ecfg["llm_budget"]["max_calls_per_run"] == 140
     assert ecfg["universe"]["max_candidates_per_sector"] == 2
+
+
+def test_recent_ipo_short_history_analyze_caps_watchlist_and_keeps_explorer_60_bar_floor():
+    import numpy as np
+
+    from niveshak.analytics import risk as risk_mod
+    from niveshak.analytics import technicals
+    from niveshak.config import get_settings
+    from niveshak.data.service import validate_prices
+    from niveshak.models import Facts
+    from sandbox.explorer.sectors import filter_tradable_universe
+
+    # <5 bars still raises ValueError
+    tiny = pd.DataFrame({"Open": [100.0] * 3, "High": [101.0] * 3, "Low": [99.0] * 3, "Close": [100.0] * 3, "Volume": [1e6] * 3},
+                        index=pd.bdate_range(end="2026-12-29", periods=3))
+    with pytest.raises(ValueError, match="only 3 bars"):
+        validate_prices(tiny)
+
+    # 42-bar recent IPO (like JPL) passes validate_prices with explicit warning and zero NaNs in technicals
+    idx = pd.bdate_range(end="2026-12-29", periods=42)
+    c = np.linspace(500.0, 560.0, 42)
+    df42 = pd.DataFrame({"Open": c * 0.999, "High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": np.full(42, 2e6)}, index=idx)
+    warns = validate_prices(df42)
+    assert any("42 daily bars < 60" in w for w in warns)
+
+    tf = technicals.analyze(df42)
+    assert tf.metrics["short_history_ipo"] is True
+    assert tf.metrics["bars_count"] == 42
+    assert tf.metrics["price"] == 560.0
+    assert tf.metrics["sma50"] is None and tf.metrics["trend_stage"] is None
+    assert tf.score == 50.0 and tf.data_gaps
+
+    # Risk engine caps recent IPO at WATCHLIST (never BUY even in legacy high-score mode)
+    ff = Facts(
+        dimension="fundamental",
+        score=95.0,
+        metrics={
+            "roe_pct": 25.0,
+            "promoter_pledged_pct": 0.0,
+            "ocf_3y_cr": 500.0,
+            "debt_to_equity": 0.1,
+            "interest_cover": 20.0,
+        },
+    )
+    mf = Facts(dimension="macro_news", score=90.0, metrics={"adverse_events": [], "announcements_missing": False})
+    s = get_settings()
+    plan_v2 = risk_mod.decide({"fundamental": ff, "technical": tf, "macro_news": mf}, {}, s, 1_000_000, 0.0, 0)
+    assert plan_v2.rating == Rating.WATCHLIST
+    assert any(g.name == "Price history (IPO)" and not g.passed for g in plan_v2.gates)
+
+    s_legacy = {**s, "ratings": {**s["ratings"], "mode": "legacy"}}
+    plan_leg = risk_mod.decide({"fundamental": ff, "technical": tf, "macro_news": mf}, {}, s_legacy, 1_000_000, 0.0, 0)
+    assert plan_leg.rating == Rating.WATCHLIST
+
+    # Explorer still strictly enforces >= 60 bars
+    uni = pd.DataFrame([{"symbol": "JPL", "name": "Jio Platforms Limited", "industry": "Telecom", "series": "EQ"}])
+    kept, rej = filter_tradable_universe(uni, {"JPL": df42})
+    assert kept.empty and rej[0].symbol == "JPL" and "<60 bars" in rej[0].reason

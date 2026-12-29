@@ -41,7 +41,7 @@ def composite_score(facts: dict[str, Facts], weights: dict, adjustments: dict[st
 
 
 GOVERNANCE_GATES = ("Promoter pledge", "Adverse regulatory/auditor events (90d)")
-CAP_GATES = ("Liquidity", "Trading series (surveillance)", "Circuit price band")
+CAP_GATES = ("Liquidity", "Trading series (surveillance)", "Circuit price band", "Price history (IPO)")
 
 
 def reclassify_v2(gates: list[Gate]) -> list[Gate]:
@@ -103,8 +103,18 @@ def evaluate_gates(fund: Facts, tech: Facts, macro: Facts, cfg: dict) -> list[Ga
         gates.append(Gate(name="Adverse regulatory/auditor events (90d)", passed=not adverse,
                           detail="; ".join(adverse)[:300] if adverse else "none detected"))
     stage = tm.get("trend_stage")
-    gates.append(Gate(name="Trend (not Stage 4)", passed=stage != 4, effect="cap_watchlist",
-                      detail=f"Stage {stage}; price vs falling 200-DMA" if stage == 4 else f"Stage {stage}"))
+    if stage is None and tm.get("short_history_ipo"):
+        gates.append(Gate(
+            name="Price history (IPO)",
+            passed=False,
+            effect="cap_watchlist",
+            detail=f"recent IPO with {tm.get('bars_count')} daily bars (min 60 for technicals / 253 for momentum)",
+        ))
+        gates.append(Gate(name="Trend (not Stage 4)", passed=True, effect="cap_watchlist",
+                          detail="Unavailable (recent IPO <60 bars)"))
+    else:
+        gates.append(Gate(name="Trend (not Stage 4)", passed=stage != 4, effect="cap_watchlist",
+                          detail=f"Stage {stage}; price vs falling 200-DMA" if stage == 4 else f"Stage {stage}"))
     adtv = tm.get("avg_traded_value_cr_20d")
     gates.append(Gate(name="Liquidity", passed=adtv is None or adtv >= g["min_avg_traded_value_cr"],
                       effect="cap_watchlist",

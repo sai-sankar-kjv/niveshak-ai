@@ -88,7 +88,97 @@ def trend_stage(price: float, sma50: float, sma200: float, slope200: float) -> t
     return 3, "Stage 3 (topping: below a still-rising 200-DMA)"
 
 
+def _analyze_short_history(daily: pd.DataFrame, bench: pd.DataFrame | None = None) -> Facts:
+    """Safe technical snapshot for newly listed IPOs with 5-59 daily bars (no NaNs; capped at WATCHLIST in risk.py)."""
+    close = daily["Close"]
+    price = float(close.iloc[-1])
+    first_close = float(close.iloc[0])
+    first_date = str(daily.index[0].date())
+    hi_post = float(daily["High"].max())
+    lo_post = float(daily["Low"].min())
+    from_high = (1.0 - price / hi_post) * 100.0 if hi_post > 0 else 0.0
+    post_ret = (price / first_close - 1.0) * 100.0 if first_close > 0 else 0.0
+    adtv_cr = float((daily["Close"] * daily["Volume"]).iloc[-20:].mean() / 1e7)
+    s20 = float(close.rolling(20).mean().iloc[-1]) if len(close) >= 20 else None
+
+    bench_rel = None
+    if bench is not None and not bench.empty:
+        b = bench["Close"].reindex(close.index).ffill().dropna()
+        if len(b) >= 2 and float(b.iloc[0]) > 0:
+            bench_ret = (float(b.iloc[-1]) / float(b.iloc[0]) - 1.0) * 100.0
+            bench_rel = post_ret - bench_ret
+
+    entry_note = (
+        f"recent IPO ({len(daily)} trading sessions < 60): technical trend and momentum unavailable; "
+        "evaluate on fundamentals, filings, and lock-in schedule"
+    )
+    gaps = [
+        f"recent IPO / short price history ({len(daily)} daily bars < 60): "
+        "50/200-DMA, weekly RSI/ATR, Mansfield RS, and 12-1m momentum unavailable"
+    ]
+    signals = [
+        f"recent listing ({len(daily)} daily bars since {first_date}): price {price:.2f} "
+        f"(post-listing range {lo_post:.2f}–{hi_post:.2f}, {post_ret:+.1f}% since listing)",
+        f"{from_high:.1f}% below post-listing high {hi_post:.2f}",
+        entry_note,
+    ]
+    if bench_rel is not None:
+        signals.append(f"post-listing return vs Nifty 500: {bench_rel:+.1f} pp")
+
+    metrics = {
+        "price": num(price),
+        "price_date": str(daily.index[-1].date()),
+        "bars_count": len(daily),
+        "short_history_ipo": True,
+        "post_listing_return_pct": num(post_ret, 1),
+        "sma20": num(s20),
+        "sma50": None,
+        "sma200": None,
+        "sma200_slope_pct_month": None,
+        "trend_stage": None,
+        "rsi_weekly": None,
+        "rsi_monthly": None,
+        "atr_weekly": None,
+        "atr_weekly_pct": None,
+        "high_52w": num(hi_post),
+        "low_52w": num(lo_post),
+        "pct_below_52w_high": num(from_high, 1),
+        "pct_above_sma50": None,
+        "mansfield_rs": None,
+        "rel_return_3m_pp": None,
+        "rel_return_6m_pp": None,
+        "rel_return_12m_pp": None,
+        "stock_vs_sector_3m_pp": None,
+        "stock_vs_sector_6m_pp": None,
+        "stock_vs_sector_12m_pp": None,
+        "return_12m_pct": None,
+        "momentum_12_1_pct": None,
+        "annualized_vol_pct": None,
+        "vol_adj_momentum": None,
+        "swing_low_weekly": num(lo_post),
+        "prior_26w_high": num(hi_post),
+        "weekly_volume_ratio": None,
+        "breakout": False,
+        "base_range_10w_pct": None,
+        "avg_traded_value_cr_20d": num(adtv_cr),
+        "entry_zone": None,
+        "entry_note": entry_note,
+        "resistance_levels": [round(hi_post, 2)] if hi_post > price * 1.01 else [],
+    }
+    return Facts(
+        dimension="technical",
+        score=50.0,
+        score_breakdown={"short_history_neutral": 50.0},
+        metrics=metrics,
+        signals=signals,
+        red_flags=[],
+        data_gaps=gaps,
+    )
+
+
 def analyze(daily: pd.DataFrame, bench: pd.DataFrame | None = None, sector: pd.DataFrame | None = None) -> Facts:
+    if len(daily) < 60:
+        return _analyze_short_history(daily, bench)
     gaps: list[str] = []
     close = daily["Close"]
     price = float(close.iloc[-1])

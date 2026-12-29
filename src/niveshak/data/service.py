@@ -72,10 +72,15 @@ def _quarter_end(label: str) -> date | None:
 
 
 def validate_prices(df: pd.DataFrame) -> list[str]:
-    if len(df) < 60:
+    if len(df) < 5:
         raise ValueError(f"only {len(df)} bars")
     w = []
-    if len(df) < 250:
+    if len(df) < 60:
+        w.append(
+            f"recent IPO / short price history ({len(df)} daily bars < 60); "
+            "technical indicators and momentum are unavailable"
+        )
+    elif len(df) < 250:
         w.append(f"short price history ({len(df)} daily bars); 200-DMA may be unreliable")
     last = _last_index_date(df)
     if last and (date.today() - last).days > 7:
