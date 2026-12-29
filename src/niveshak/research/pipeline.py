@@ -156,15 +156,38 @@ def build_context(
     settings: dict,
     with_documents: bool = True,
     use_shared_state: bool = True,
+    latest_facts: bool | None = None,
 ) -> dict:
-    """Returns {store, brief, valuation, peers, changes, warnings, prev}."""
+    """Returns {store, brief, valuation, peers, changes, warnings, prev, timeline}."""
+    lf = bool(settings.get("research", {}).get("latest_facts", False)) if latest_facts is None else bool(latest_facts)
     warnings: list[str] = []
     val = lambda k: data[k].data if k in data and data[k].ok else None  # noqa: E731
     store = ev.EvidenceStore()
     ev.add_facts(store, facts, {k: e.provenance() for k, e in data.items()})
     ev.add_tables(store, val("fundamentals"))
-    ev.add_announcements(store, val("announcements"))
-    ev.add_news(store, val("news"))
+
+    anns_raw = val("announcements")
+    news_raw = val("news")
+    if lf:
+        from niveshak.agents.llm import sanitize_untrusted_text
+
+        anns_in = [
+            a.model_copy(update={"title": sanitize_untrusted_text(a.title)}) for a in (anns_raw or [])
+        ]
+        news_in = [
+            n.model_copy(update={"title": sanitize_untrusted_text(n.title)}) for n in (news_raw or [])
+        ]
+        ev.add_announcements(store, anns_in)
+        ev.add_news(store, news_in)
+    else:
+        ev.add_announcements(store, anns_raw)
+        ev.add_news(store, news_raw)
+
+    timeline_matters = []
+    if lf:
+        from niveshak.research.timeline import add_timeline_to_store
+
+        timeline_matters = add_timeline_to_store(store)
 
     v = run_valuation(
         facts["fundamental"].metrics,
@@ -284,6 +307,11 @@ def build_context(
         lines.append("PRE-INDEXED FILING PDF PASSAGES: "
                      + " | ".join(store.get(i).render(240) for i in store.ids("document")[:3]))
     lines.append("LATEST FILINGS: " + " | ".join(store.get(i).render(120) for i in store.ids("filing")[:8]))
+    if lf and store.ids("timeline"):
+        lines.append(
+            "EVENT TIMELINE (authoritative latest status — cite newest item): "
+            + " | ".join(store.get(i).render(240) for i in store.ids("timeline")[:8])
+        )
     if not n_transcript and with_documents:
         warnings.append("no concall transcript ingested")
     return {
@@ -293,6 +321,7 @@ def build_context(
         "peers": peers,
         "changes": changes,
         "lessons": past_lessons,
+        "timeline": [m.model_dump() for m in timeline_matters],
         "warnings": warnings,
         "prev": prev,
     }

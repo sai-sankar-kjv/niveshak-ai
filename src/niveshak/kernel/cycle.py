@@ -155,7 +155,8 @@ def isolate_kernel_settings(settings: dict | None = None) -> dict[str, Any]:
         "providers": copy.deepcopy(raw.get("providers") or {}),
         "cache_ttl_hours": copy.deepcopy(raw.get("cache_ttl_hours") or {}),
         "valuation": copy.deepcopy(raw.get("valuation") or {}),
-        "research": copy.deepcopy(raw.get("research") or {}),
+        # Phase 1 off-switch: lock latest_facts=False so timeline, text sanitization, and research retry never alter Phase 1.
+        "research": {**copy.deepcopy(raw.get("research") or {}), "latest_facts": False},
         "watch": copy.deepcopy(raw.get("watch") or {}),
         "learning": {"enabled": False},
         "reports_dir": str(scfg.get("reports_dir") or KERNEL_REPORTS_DIR),

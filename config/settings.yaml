@@ -160,6 +160,7 @@ valuation:                     # deterministic valuation operators (research lay
 
 research:
   enabled: true
+  latest_facts: true           # chronological event-status timeline, untrusted-text sanitization & refusal retry (off in Phase 1 kernel)
   max_steps: 8                 # research-agent tool calls (Dexter-style bounded loop)
   max_tool_chars: 3500         # per tool result fed back to the LLM
   transcripts: 2               # latest N concall transcripts ingested

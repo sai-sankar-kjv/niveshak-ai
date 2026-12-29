@@ -20,7 +20,12 @@ from niveshak.models import NewsItem
 ARCHIVES = "https://nsearchives.nseindia.com"
 API = "https://www.nseindia.com/api"
 NIFTY500_CSV = "https://niftyindices.com/IndexConstituent/ind_nifty500list.csv"
+NIFTY_TOTAL_MARKET_CSV = "https://niftyindices.com/IndexConstituent/ind_niftytotalmarket_list.csv"
 REFERER = {"Referer": "https://www.nseindia.com/companies-listing/corporate-filings-announcements"}
+_REIT_INVIT_RE = re.compile(
+    r"\b(?:reit|invit|real estate (?:investment )?trust|infrastructure investment trust)\b", re.I
+)
+_REIT_SERIES = {"RR", "IV", "SM"}
 
 
 def _num(x) -> float | None:
@@ -102,6 +107,37 @@ def nifty500(http: HttpClient) -> pd.DataFrame:
     return pd.DataFrame(
         {"symbol": df["Symbol"].str.strip(), "name": df["Company Name"], "industry": df["Industry"], "isin": df["ISIN Code"]}
     )
+
+
+def is_reit_or_invit(name: str, series: str = "") -> bool:
+    """Return True for NSE REIT/InvIT listings (Series RR/IV/SM or REIT/InvIT trust name)."""
+    if str(series or "").strip().upper() in _REIT_SERIES:
+        return True
+    return bool(_REIT_INVIT_RE.search(str(name or "")))
+
+
+def parse_nifty_total_market(csv_text: str, *, exclude_reits: bool = True) -> pd.DataFrame:
+    """Parse niftyindices.com Nifty Total Market CSV (751 rows) with full Industry & Series columns."""
+    df = pd.read_csv(io.StringIO(csv_text))
+    df.columns = [c.strip() for c in df.columns]
+    out = pd.DataFrame(
+        {
+            "symbol": df["Symbol"].astype(str).str.strip().str.upper(),
+            "name": df["Company Name"].astype(str).str.strip(),
+            "industry": df["Industry"].astype(str).str.strip(),
+            "series": df["Series"].astype(str).str.strip().str.upper() if "Series" in df.columns else "EQ",
+            "isin": df["ISIN Code"].astype(str).str.strip() if "ISIN Code" in df.columns else "",
+        }
+    )
+    out = out[out["symbol"] != ""].drop_duplicates("symbol", keep="first")
+    if exclude_reits:
+        mask = [not is_reit_or_invit(n, s) for n, s in zip(out["name"], out["series"], strict=False)]
+        out = out[mask]
+    return out.reset_index(drop=True)
+
+
+def nifty_total_market(http: HttpClient, *, exclude_reits: bool = True) -> pd.DataFrame:
+    return parse_nifty_total_market(http.get(NIFTY_TOTAL_MARKET_CSV).text, exclude_reits=exclude_reits)
 
 
 # ---------- JSON filings ----------

@@ -1,0 +1,77 @@
+# Niveshak Explorer configuration (Track 3 Sandbox — SimBroker ONLY, isolated DB).
+book_id: sandbox_explorer
+baseline_book_id: sandbox_rules_baseline
+db_path: data/sandbox/explorer.db
+lock_path: data/sandbox/explorer.lock
+phase1_locks:
+  - data/kernel.lock
+  - data/swarm.lock
+
+# Pool size: Rs 5,00,000 (set to 100000 before start date if testing a Rs 1 lakh real-money target)
+capital: 500000.0
+
+# Passed directly to unmodified RiskGuard & Trader (9999 = unlimited slots/buys, zero shared code edits)
+risk_guard:
+  capital: 500000.0
+  max_position_pct: 25.0
+  max_single_share_pct: 25.0   # if max_position_pct is ever lowered to 15, lower this to 15 too
+  max_sector_pct: 40.0
+  min_position_pct: 2.0        # Rs 10,000 minimum starter (avoids 0.8% round-trip brokerage drag at 1%)
+  max_positions: 9999
+  max_buys_per_day: 9999
+  max_qty_per_order: 9999
+  flat_brokerage_rs: 20.0
+  modelled_slippage_pct: 0.001
+  sell_proceeds_haircut_pct: 2.0
+  max_gap_pct: 3.0
+
+universe:
+  name: niftytotalmarket
+  exclude_reits: true
+  min_adtv_cr: 5.0
+  min_circuit_band_pct: 5.0
+
+charts:
+  # Updated from sandbox/explorer/chart_backtest_results.json (only entries beating buy_now in BOTH dev & holdout)
+  enabled_entries:
+    - buy_now
+  stop_cadence: weekly
+  breakout_gap_cap_pct: 6.0
+  watchlist_expiry_sessions: 10
+  max_stop_pct: 25.0
+  min_stop_pct: 6.0
+
+pricing:
+  max_bar_age_minutes: 5
+  min_completed_bars: 5        # cumulative volume > 0 over last 5 completed 1m bars (trailing bar often shows 0)
+  per_symbol_timeout_s: 15
+  retries: 2
+
+freshness_max_age_days:
+  prices: 5
+  announcements: 2
+  news: 2
+  fundamentals_lag: 15
+
+llm_budget:
+  max_deep_research_per_evening: 8  # applies ONLY to Explorer LLM research, never to cloned rules_only baseline
+  max_calls_per_run: 75
+  max_calls_per_day: 120
+  monthly_ai_cost_rs: null          # set rupee monthly cost (e.g. 2000) to deduct from net NAV; null = noted as excluded
+
+# Simulation-calibrated across 94 start dates (2018-25): 28-35% false stops on equal trader, 70-73% detection of -25%/yr lag
+shutdown:
+  max_drawdown_pct: 35.0
+  max_lag_pp: 25.0
+  skill_min_days: 365
+  skill_min_closed_trades: 30
+  rejudge_interval_days: 90
+
+schedule:
+  evening: [21, 0]
+  premarket: [8, 30]
+  execute_times:
+    - [9, 33]
+    - [11, 3]
+    - [14, 3]
+  wait_phase1_lock_timeout_s: 900

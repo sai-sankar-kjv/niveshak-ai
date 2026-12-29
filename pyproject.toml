@@ -46,6 +46,7 @@ build-backend = "hatchling.build"
 packages = ["src/niveshak"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-m 'not live and not llm'"
 markers = [

@@ -193,14 +193,26 @@ class DataService:
     def nifty500(self) -> DataEnvelope:
         return self.router.fetch("symbols", "nifty500", [Provider("niftyindices", lambda: nse.nifty500(self.http))])
 
+    def nifty_total_market(self, *, exclude_reits: bool = True, refresh: bool = False) -> DataEnvelope:
+        key = "niftytotalmarket_ex_reit" if exclude_reits else "niftytotalmarket_all"
+        return self.router.fetch(
+            "symbols",
+            key,
+            [Provider("niftyindices", lambda: nse.nifty_total_market(self.http, exclude_reits=exclude_reits))],
+            refresh=refresh,
+        )
+
     def equity_list(self) -> DataEnvelope:
         return self.router.fetch("symbols", "equity_l", [Provider("nse_archives", lambda: nse.equity_list(self.http))])
 
     def index_members(self, name: str) -> list[str]:
-        """Constituents of nifty50 / nifty100 / nifty200 / nifty500 (niftyindices.com)."""
-        name = name.lower().replace(" ", "")
+        """Constituents of nifty50 / nifty100 / nifty200 / nifty500 / niftytotalmarket (niftyindices.com)."""
+        name = name.lower().replace(" ", "").replace("_", "")
         if name == "nifty500":
             env = self.nifty500()
+            return env.data["symbol"].tolist() if env.ok else []
+        if name in ("niftytotalmarket", "totalmarket"):
+            env = self.nifty_total_market(exclude_reits=True)
             return env.data["symbol"].tolist() if env.ok else []
         url = f"https://niftyindices.com/IndexConstituent/ind_{name}list.csv"
         env = self.router.fetch(
@@ -262,6 +274,20 @@ class DataService:
                 r = row.iloc[0]
                 return Instrument(
                     symbol=sym, name=r["name"], isin=r["isin"], industry=r["industry"], in_nifty500=True,
+                    listing_date=listing_date,
+                )
+        ntm = self.nifty_total_market(exclude_reits=False)
+        if ntm.ok:
+            row = ntm.data[ntm.data["symbol"] == sym]
+            if not row.empty:
+                r = row.iloc[0]
+                return Instrument(
+                    symbol=sym,
+                    name=r["name"],
+                    isin=r["isin"],
+                    industry=r["industry"],
+                    series=r.get("series"),
+                    in_nifty500=False,
                     listing_date=listing_date,
                 )
         if eq.ok:

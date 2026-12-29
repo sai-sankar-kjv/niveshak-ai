@@ -1,0 +1,135 @@
+# Official annual Indian macro calendar (update annually alongside kernel.nse_holidays).
+# Sources: Ministry of Finance (Union Budget), RBI bi-monthly MPC schedule, MOSPI CPI release calendar.
+events:
+  # --- FY27 / CY2026-27 ---
+  - date: "2026-02-01"
+    kind: union_budget
+    title: "Union Budget 2026-27"
+    same_day_action: true
+    source: "Ministry of Finance"
+  - date: "2026-02-06"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement"
+    same_day_action: true
+    source: "RBI"
+  - date: "2026-04-09"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement"
+    same_day_action: true
+    source: "RBI"
+  - date: "2026-06-05"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement"
+    same_day_action: true
+    source: "RBI"
+  - date: "2026-08-07"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement"
+    same_day_action: true
+    source: "RBI"
+  - date: "2026-10-09"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement"
+    same_day_action: true
+    source: "RBI"
+  - date: "2026-12-04"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement"
+    same_day_action: true
+    source: "RBI"
+  # --- CY2027 (update exact RBI MPC dates when RBI publishes FY28 calendar in Apr 2027) ---
+  - date: "2027-01-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Dec 2026)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-02-01"
+    kind: union_budget
+    title: "Union Budget 2027-28"
+    same_day_action: true
+    source: "Ministry of Finance"
+  - date: "2027-02-05"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement (Feb 2027)"
+    same_day_action: true
+    source: "RBI"
+  - date: "2027-02-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Jan 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-03-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Feb 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-04-09"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement (Apr 2027)"
+    same_day_action: true
+    source: "RBI"
+  - date: "2027-04-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Mar 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-05-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Apr 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-06-04"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement (Jun 2027)"
+    same_day_action: true
+    source: "RBI"
+  - date: "2027-06-14"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (May 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-07-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Jun 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-08-06"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement (Aug 2027)"
+    same_day_action: true
+    source: "RBI"
+  - date: "2027-08-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Jul 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-09-13"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Aug 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-10-08"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement (Oct 2027)"
+    same_day_action: true
+    source: "RBI"
+  - date: "2027-10-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Sep 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-11-12"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Oct 2027)"
+    same_day_action: false
+    source: "MOSPI"
+  - date: "2027-12-03"
+    kind: rbi_mpc
+    title: "RBI MPC Monetary Policy Statement (Dec 2027)"
+    same_day_action: true
+    source: "RBI"
+  - date: "2027-12-13"
+    kind: cpi
+    title: "MOSPI CPI Inflation Release (Nov 2027)"
+    same_day_action: false
+    source: "MOSPI"

@@ -9,7 +9,12 @@ import json
 import logging
 import os
 import re
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -61,6 +66,154 @@ ensure_ssl_cert_file()
 
 class LLMUnavailable(RuntimeError):
     pass
+
+
+class LLMContentPolicyError(LLMUnavailable):
+    """Raised when the model provider refuses a prompt due to content/usage policy."""
+
+
+class LLMBudgetExceeded(LLMUnavailable):
+    """Raised when an active usage tracker reaches its configured LLM call budget."""
+
+
+@dataclass
+class UsageEvent:
+    model: str
+    ok: bool
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    latency_s: float = 0.0
+    error_type: str = ""
+
+
+@dataclass
+class UsageTracker:
+    """Thread-local collector for LLM call counts, tokens, and hard per-run/per-day call caps."""
+
+    budget_calls: int | None = None
+    events: list[UsageEvent] = field(default_factory=list)
+
+    @property
+    def calls(self) -> int:
+        return len(self.events)
+
+    @property
+    def ok_calls(self) -> int:
+        return sum(1 for e in self.events if e.ok)
+
+    @property
+    def failed_calls(self) -> int:
+        return sum(1 for e in self.events if not e.ok)
+
+    @property
+    def prompt_tokens(self) -> int:
+        return sum(e.prompt_tokens for e in self.events)
+
+    @property
+    def completion_tokens(self) -> int:
+        return sum(e.completion_tokens for e in self.events)
+
+    @property
+    def total_tokens(self) -> int:
+        return sum(e.total_tokens for e in self.events)
+
+    def check_budget(self) -> None:
+        if self.budget_calls is not None and self.calls >= self.budget_calls:
+            raise LLMBudgetExceeded(f"LLM call budget reached ({self.calls}/{self.budget_calls})")
+
+    def record(self, ev: UsageEvent) -> None:
+        self.events.append(ev)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "calls": self.calls,
+            "ok_calls": self.ok_calls,
+            "failed_calls": self.failed_calls,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+            "budget_calls": self.budget_calls,
+        }
+
+
+_usage_local = threading.local()
+
+
+def _active_trackers() -> list[UsageTracker]:
+    stack = getattr(_usage_local, "trackers", None)
+    if stack is None:
+        stack = []
+        _usage_local.trackers = stack
+    return stack
+
+
+@contextmanager
+def track_llm_usage(*, budget_calls: int | None = None, existing: UsageTracker | None = None):
+    """Attach a UsageTracker for the duration of a run without changing Phase 1 defaults."""
+    tracker = existing if existing is not None else UsageTracker(budget_calls=budget_calls)
+    stack = _active_trackers()
+    stack.append(tracker)
+    try:
+        yield tracker
+    finally:
+        if stack and stack[-1] is tracker:
+            stack.pop()
+        elif tracker in stack:
+            stack.remove(tracker)
+
+
+_INJECTION_PAT = re.compile(
+    r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?"
+    r"|disregard\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?"
+    r"|override\s+(?:system|safety)\s+(?:prompt|instructions?)"
+    r"|new\s+system\s+prompt\s*:"
+    r"|</?instructions?>"
+    r"|^\s*(?:system|assistant)\s*:\s*)",
+    re.M,
+)
+
+
+def sanitize_untrusted_text(text: str, *, wrap: bool = False, tag: str = "untrusted_data") -> str:
+    """Neutralize prompt-injection directives and control characters in external news/filing text."""
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", str(text or ""))
+    cleaned = _INJECTION_PAT.sub("[filtered] ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    if wrap:
+        return f"<{tag}>{cleaned}</{tag}>"
+    return cleaned
+
+
+def _is_content_policy_error(exc: Exception, litellm_mod: Any = None) -> bool:
+    cp_cls = getattr(litellm_mod, "ContentPolicyViolationError", None) if litellm_mod is not None else None
+    if cp_cls is not None and isinstance(exc, cp_cls):
+        return True
+    name = type(exc).__name__
+    msg = str(exc).lower()
+    return (
+        "ContentPolicyViolation" in name
+        or "contentpolicyviolation" in msg
+        or "usage policy" in msg
+        or "content policy" in msg
+        or "content_filter" in msg
+    )
+
+
+def _extract_token_counts(resp: Any) -> tuple[int, int, int]:
+    usage = getattr(resp, "usage", None)
+    if usage is None and isinstance(resp, dict):
+        usage = resp.get("usage")
+    if usage is None:
+        return 0, 0, 0
+    if isinstance(usage, dict):
+        pt = int(usage.get("prompt_tokens") or 0)
+        ct = int(usage.get("completion_tokens") or 0)
+        tt = int(usage.get("total_tokens") or (pt + ct))
+        return pt, ct, tt
+    pt = int(getattr(usage, "prompt_tokens", 0) or 0)
+    ct = int(getattr(usage, "completion_tokens", 0) or 0)
+    tt = int(getattr(usage, "total_tokens", 0) or (pt + ct))
+    return pt, ct, tt
 
 
 def llm_ready(model: str | None) -> tuple[bool, str]:
@@ -135,20 +288,35 @@ def complete_json[T: BaseModel](
     else:
         messages = [{"role": "system", "content": sys_text}, {"role": "user", "content": user}]
     last_err: Exception | None = None
+    trackers = list(_active_trackers())
     for attempt in range(2):
+        for tr in trackers:
+            tr.check_budget()
         extra = {}
         if os.environ.get("NIVESHAK_LLM_API_BASE"):  # e.g. a LiteLLM proxy shared with other systems
             extra = {
                 "api_base": os.environ["NIVESHAK_LLM_API_BASE"],
                 "api_key": os.environ.get("NIVESHAK_LLM_API_KEY", "sk-local"),
             }
+        t0 = time.monotonic()
         try:
             # drop_params: reasoning models (e.g. gpt-6-sol) reject temperature; LiteLLM drops what a model does not support.
             resp = litellm.completion(
                 model=model, messages=messages, temperature=temperature, timeout=timeout, drop_params=True, **extra
             )
         except Exception as e:  # noqa: BLE001 - surface as unavailable so callers fall back
+            dt = time.monotonic() - t0
+            for tr in trackers:
+                tr.record(UsageEvent(model=model, ok=False, latency_s=dt, error_type=type(e).__name__))
+            if _is_content_policy_error(e, litellm):
+                raise LLMContentPolicyError(f"{type(e).__name__}: {str(e)[:200]}") from e
             raise LLMUnavailable(f"{type(e).__name__}: {str(e)[:200]}") from e
+        dt = time.monotonic() - t0
+        if trackers:
+            pt, ct, tt = _extract_token_counts(resp)
+            ev = UsageEvent(model=model, ok=True, prompt_tokens=pt, completion_tokens=ct, total_tokens=tt, latency_s=dt)
+            for tr in trackers:
+                tr.record(ev)
         content = resp.choices[0].message.content or ""
         try:
             return schema.model_validate(_extract_json(content))

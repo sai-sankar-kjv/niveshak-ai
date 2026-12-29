@@ -243,10 +243,12 @@ class Pipeline:
             return {"research": {}}
         data = self._rt(st)["data"]
         with_docs = st.get("with_documents", True)
+        latest_facts = bool(rcfg.get("latest_facts", False))
         try:
             ctx = build_context(
                 st["instrument"], data, st["facts"], self.ds, self.s,
                 with_documents=bool(with_docs), use_shared_state=self.persist_shared_state,
+                latest_facts=latest_facts,
             )
         except Exception as e:  # noqa: BLE001 - research is an enrichment; the memo must still be produced
             log.exception("research context failed")
@@ -261,13 +263,22 @@ class Pipeline:
                     raise ValueError("; ".join(env.warnings)[:120])
                 return env.data
 
-            res = run_research(ctx["store"], ctx["brief"], self.llm["quick_model"], self.llm, rcfg,
-                               check_facts(st["facts"]), fetch_pdf)
+            res = run_research(
+                ctx["store"],
+                ctx["brief"],
+                self.llm["quick_model"],
+                self.llm,
+                rcfg,
+                check_facts(st["facts"]),
+                fetch_pdf,
+                latest_facts=latest_facts,
+                timeline=ctx.get("timeline") if latest_facts else None,
+            )
             out["research"] = res.model_dump()
             out["warnings"] += [f"research: {w}" for w in res.warnings]
             models = []
             if res.llm_used:
-                models.append(self.llm["quick_model"])
+                models.append(res.model_used or self.llm["quick_model"])
             if res.audit_used:
                 models.append(self.llm["deep_model"])
             out["llm_models"] = models
@@ -286,6 +297,8 @@ class Pipeline:
         ids = [f"F.{d}.{k}" for d, ks in KEY_FACTS.items() for k in ks]
         ids += [i for i in store.ids("fact") if ".red_flag_" in i]
         ids += store.ids("valuation") + store.ids("peer") + store.ids("change") + store.ids("lesson")
+        if bool((self.s.get("research") or {}).get("latest_facts", False)):
+            ids += store.ids("timeline")
         # Include opened filing PDF passages (document) alongside filing titles so Bull/Bear/Judge read the actual
         # financial/cash-flow statement even if a research finding citing those pages was dropped during verification.
         ids += store.ids("document")[:6] + store.ids("filing")[:8]

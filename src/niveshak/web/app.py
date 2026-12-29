@@ -441,3 +441,195 @@ def kernel_halt_web(request: Request):
     # Post-Redirect-Get (303) so browser Reload on /kernel never re-submits POST /kernel/halt after CLI resume.
     qs = f"?halted={quote_plus(','.join(halted))}" if halted else ""
     return RedirectResponse(url=f"/kernel{qs}", status_code=303)
+
+
+def _rebase_return_pct(rows: list[dict], start_date: str | None, key: str = "modelled_nav") -> float | None:
+    if not rows:
+        return None
+    sub = [r for r in rows if not start_date or str(r.get("as_of") or "") >= start_date]
+    if len(sub) < 2:
+        sub = rows
+    v0 = sub[0].get(key)
+    v1 = sub[-1].get(key)
+    if v0 is None or v1 is None or float(v0) <= 0:
+        return None
+    return round((float(v1) / float(v0) - 1.0) * 100.0, 2)
+
+
+def _explorer_page_context(explorer_db: Path | None = None) -> dict:
+    """Read-only dual-DB dashboard context: reads `data/sandbox/explorer.db` (?mode=ro) alongside Phase 1 DB."""
+    import json
+    import sqlite3
+
+    from niveshak.config import ROOT
+    from niveshak.data.service import get_service
+    from niveshak.kernel.store import BookStore
+
+    db_path = (explorer_db or (ROOT / "data" / "sandbox" / "explorer.db")).resolve()
+    if not db_path.exists():
+        return {"initialized": False, "db_path": str(db_path)}
+
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+        def _rows(sql: str, params: tuple = ()) -> list[dict]:
+            return [dict(r) for r in con.execute(sql, params).fetchall()]
+
+        books = {b["book_id"]: b for b in _rows("SELECT * FROM swarm_books")} if "swarm_books" in tables else {}
+        e_id = "sandbox_explorer"
+        b_id = "sandbox_rules_baseline"
+        e_book = books.get(e_id)
+        b_book = books.get(b_id)
+
+        e_nav = _rows("SELECT * FROM swarm_nav WHERE book_id = ? ORDER BY as_of ASC", (e_id,)) if "swarm_nav" in tables else []
+        b_nav = _rows("SELECT * FROM swarm_nav WHERE book_id = ? ORDER BY as_of ASC", (b_id,)) if "swarm_nav" in tables else []
+        start_date = str(e_nav[0]["as_of"]) if e_nav else None
+
+        lots = (
+            _rows("SELECT * FROM swarm_lots WHERE book_id = ? AND remaining_qty > 0 ORDER BY symbol", (e_id,))
+            if "swarm_lots" in tables
+            else []
+        )
+        runs = _rows("SELECT * FROM explorer_runs ORDER BY started_at DESC LIMIT 20") if "explorer_runs" in tables else []
+        latest_evening = next((r for r in runs if r.get("slot") == "evening"), runs[0] if runs else None)
+        mood = json.loads(latest_evening["mood_json"]) if latest_evening and latest_evening.get("mood_json") else {}
+        sectors = json.loads(latest_evening["sectors_json"]) if latest_evening and latest_evening.get("sectors_json") else []
+
+        events = (
+            _rows(
+                "SELECT * FROM explorer_events WHERE action != 'watch' ORDER BY first_seen_at DESC LIMIT 40"
+            )
+            if "explorer_events" in tables
+            else []
+        )
+        for ev in events:
+            ev["symbols"] = json.loads(ev.get("symbols_json") or "[]")
+            ev["sectors"] = json.loads(ev.get("sectors_json") or "[]")
+            ev["publishers"] = json.loads(ev.get("publishers_json") or "[]")
+
+        watchlist = (
+            _rows("SELECT * FROM explorer_watchlist WHERE status = 'watching' ORDER BY conviction DESC")
+            if "explorer_watchlist" in tables
+            else []
+        )
+        for w in watchlist:
+            w["source_tags"] = json.loads(w.get("source_tags_json") or "[]")
+
+        journal = (
+            _rows("SELECT * FROM explorer_journal ORDER BY created_at DESC LIMIT 40")
+            if "explorer_journal" in tables
+            else []
+        )
+        for j in journal:
+            j["source_tags"] = json.loads(j.get("source_tags_json") or "[]")
+            j["entry_plan"] = json.loads(j.get("entry_plan_json") or "{}")
+
+        usage_row = (
+            con.execute(
+                "SELECT COALESCE(SUM(llm_calls),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0) "
+                "FROM explorer_runs"
+            ).fetchone()
+            if "explorer_runs" in tables
+            else (0, 0, 0)
+        )
+        ai_cost = (
+            float(con.execute("SELECT COALESCE(SUM(amount_rs),0) FROM explorer_ai_costs").fetchone()[0] or 0.0)
+            if "explorer_ai_costs" in tables
+            else 0.0
+        )
+    finally:
+        con.close()
+
+    # Attach journal entry-plan levels (stop / add / exit) to open holdings for inline holding charts
+    j_by_sym = {j["symbol"]: j for j in journal if j.get("status") == "open"}
+    holding_charts = []
+    for lt in lots:
+        sym = lt["symbol"]
+        buy_px = float(lt["buy_price"])
+        stop_px = float(lt["stop_price"]) if lt.get("stop_price") else round(buy_px * 0.85, 2)
+        plan = (j_by_sym.get(sym) or {}).get("entry_plan") or {}
+        add_px = float(plan["add_level"]) if plan.get("add_level") else round(buy_px * 1.10, 2)
+        lo_p = min(stop_px, buy_px) * 0.96
+        hi_p = max(add_px, buy_px) * 1.04
+        span = max(hi_p - lo_p, 1.0)
+        holding_charts.append({
+            **lt,
+            "add_level": add_px,
+            "exit_rule": plan.get("exit_rule", "weekly-close trailing stop"),
+            "pct_stop": round((stop_px - lo_p) / span * 100.0, 1),
+            "pct_entry": round((buy_px - lo_p) / span * 100.0, 1),
+            "pct_add": round((add_px - lo_p) / span * 100.0, 1),
+        })
+
+    # Rebased-to-start-date comparisons against Phase 1 live books in data/niveshak.db (read-only)
+    comparisons: list[dict] = [
+        {
+            "label": "Explorer (sandbox_explorer)",
+            "ret_pct": _rebase_return_pct(e_nav, start_date, "modelled_nav"),
+            "nav": float(e_nav[-1]["modelled_nav"]) if e_nav else (float(e_book["initial_capital"]) if e_book else 0.0),
+            "status": (e_book or {}).get("status", "uninitialized"),
+        },
+        {
+            "label": "Matched Baseline (sandbox_rules_baseline)",
+            "ret_pct": _rebase_return_pct(b_nav, start_date, "modelled_nav"),
+            "nav": float(b_nav[-1]["modelled_nav"]) if b_nav else (float(b_book["initial_capital"]) if b_book else 0.0),
+            "status": (b_book or {}).get("status", "uninitialized"),
+        },
+        {
+            "label": "Nifty 500 (^CRSLDX)",
+            "ret_pct": _rebase_return_pct(e_nav, start_date, "bench_nifty500"),
+            "nav": None,
+            "status": "benchmark",
+        },
+        {
+            "label": "MOMENTUM.NS ETF",
+            "ret_pct": _rebase_return_pct(e_nav, start_date, "bench_mom30"),
+            "nav": None,
+            "status": "benchmark",
+        },
+    ]
+    try:
+        p1_bs = BookStore(get_service().store)
+        p1_pairs = (
+            ("niveshak_swarm", "Phase 1 niveshak_swarm (rebased)"),
+            ("rules_only", "Phase 1 rules_only (rebased)"),
+        )
+        for p1_id, lbl in p1_pairs:
+            p1_hist = p1_bs.nav_history(p1_id)
+            if p1_hist:
+                comparisons.append({
+                    "label": lbl,
+                    "ret_pct": _rebase_return_pct(p1_hist, start_date, "modelled_nav"),
+                    "nav": float(p1_hist[-1]["modelled_nav"]),
+                    "status": (p1_bs.get_book(p1_id) or {}).get("status", "active"),
+                })
+    except Exception:  # noqa: BLE001 - dashboard still renders if Phase 1 DB unavailable
+        pass
+
+    return {
+        "initialized": True,
+        "db_path": str(db_path),
+        "start_date": start_date,
+        "explorer_book": e_book,
+        "baseline_book": b_book,
+        "mood": mood,
+        "sectors": sectors[:12],
+        "comparisons": comparisons,
+        "holdings": holding_charts,
+        "events": events,
+        "watchlist": watchlist,
+        "journal": journal,
+        "llm_usage": {
+            "calls": int(usage_row[0]),
+            "prompt_tokens": int(usage_row[1]),
+            "completion_tokens": int(usage_row[2]),
+            "ai_cost_rs": round(ai_cost, 2),
+        },
+    }
+
+
+@app.get("/explorer", response_class=HTMLResponse)
+def explorer_view(request: Request):
+    return templates.TemplateResponse(request, "explorer.html", _explorer_page_context())

@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Explorer (Sandbox) · Niveshak{% endblock %}
+{% block topbar_title %}Explorer · Free-Roaming AI Paper Trader{% endblock %}
+{% block topbar_sub %}Track 3 Sandbox · SimBroker only · Read-only view of data/sandbox/explorer.db{% endblock %}
+
+{% block content %}
+{% if not initialized %}
+<section class="card">
+  <h2>Explorer Not Initialized Yet</h2>
+  <p class="muted">No Explorer database found at <code>{{ db_path }}</code>. Run an evening dry run or live cycle via <code>uv run python -m sandbox.explorer evening</code> to populate this view.</p>
+</section>
+{% else %}
+
+<div class="grid-3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;margin-bottom:1.25rem;">
+  <section class="card">
+    <div class="muted" style="font-size:.8rem;text-transform:uppercase;">Market Mood ({{ mood.as_of or 'n/a' }})</div>
+    <h2 style="margin:.35rem 0;">{{ (mood.mood or 'unknown') | upper }} · {{ mood.score or '—' }}/100</h2>
+    <p class="muted" style="font-size:.85rem;">{{ mood.summary or 'No evening mood snapshot yet.' }}</p>
+  </section>
+
+  <section class="card">
+    <div class="muted" style="font-size:.8rem;text-transform:uppercase;">Explorer Book ({{ (explorer_book or {}).status or 'n/a' }})</div>
+    <h2 style="margin:.35rem 0;">{{ ((explorer_book or {}).cash or 0) | inr }} cash</h2>
+    <p class="muted" style="font-size:.85rem;">{{ holdings | length }} open holding(s) · {{ watchlist | length }} watching · Start {{ start_date or 'pending' }}</p>
+  </section>
+
+  <section class="card">
+    <div class="muted" style="font-size:.8rem;text-transform:uppercase;">AI Usage &amp; Cost</div>
+    <h2 style="margin:.35rem 0;">{{ llm_usage.calls }} calls</h2>
+    <p class="muted" style="font-size:.85rem;">
+      Tokens: {{ "{:,}".format(llm_usage.prompt_tokens) }} in / {{ "{:,}".format(llm_usage.completion_tokens) }} out ·
+      {% if llm_usage.ai_cost_rs > 0 %}AI cost charged: {{ llm_usage.ai_cost_rs | inr }}{% else %}AI cost not included (unset in config){% endif %}
+    </p>
+  </section>
+</div>
+
+<section class="card" style="margin-bottom:1.25rem;">
+  <h3>Rebased Comparison Since {{ start_date or 'Start' }} (After Costs &amp; Tax)</h3>
+  <p class="muted" style="font-size:.8rem;">Phase 1 live books are rebased from Explorer's start date (mid-FY LTCG Rs 1.25L annual exemption may differ slightly).</p>
+  <table class="tbl">
+    <thead><tr><th>Book / Benchmark</th><th>Status</th><th>Latest Net NAV</th><th>Return Since Start</th></tr></thead>
+    <tbody>
+      {% for row in comparisons %}
+      <tr>
+        <td><strong>{{ row.label }}</strong></td>
+        <td>{{ row.status }}</td>
+        <td>{% if row.nav is not none %}{{ row.nav | inr }}{% else %}—{% endif %}</td>
+        <td>{% if row.ret_pct is not none %}{{ "%+.2f%%"|format(row.ret_pct) }}{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card" style="margin-bottom:1.25rem;">
+  <h3>Open Holdings &amp; Chart Levels (Stop · Entry · Add)</h3>
+  {% if not holdings %}
+  <p class="muted">No open holdings (100% cash).</p>
+  {% else %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1rem;">
+    {% for h in holdings %}
+    <div style="border:1px solid var(--border);border-radius:8px;padding:.75rem;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;">
+        <strong>{{ h.symbol }}</strong>
+        <span class="muted" style="font-size:.8rem;">{{ h.industry }} · qty {{ h.remaining_qty }}</span>
+      </div>
+      <svg viewBox="0 0 300 54" width="100%" height="54" aria-label="{{ h.symbol }} price levels">
+        <line x1="12" y1="28" x2="288" y2="28" stroke="var(--border)" stroke-width="4" stroke-linecap="round"/>
+        <circle cx="{{ 12 + (h.pct_stop * 2.76) }}" cy="28" r="5" fill="#ef4444"/>
+        <text x="{{ 12 + (h.pct_stop * 2.76) }}" y="16" font-size="9" text-anchor="middle" fill="#ef4444">Stop {{ "%.0f"|format(h.stop_price or 0) }}</text>
+        <circle cx="{{ 12 + (h.pct_entry * 2.76) }}" cy="28" r="5" fill="#3b82f6"/>
+        <text x="{{ 12 + (h.pct_entry * 2.76) }}" y="48" font-size="9" text-anchor="middle" fill="#3b82f6">Entry {{ "%.0f"|format(h.buy_price) }}</text>
+        <circle cx="{{ 12 + (h.pct_add * 2.76) }}" cy="28" r="5" fill="#22c55e"/>
+        <text x="{{ 12 + (h.pct_add * 2.76) }}" y="16" font-size="9" text-anchor="middle" fill="#22c55e">Add {{ "%.0f"|format(h.add_level) }}</text>
+      </svg>
+      <div class="muted" style="font-size:.78rem;">{{ h.exit_rule }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:1rem;margin-bottom:1.25rem;">
+  <section class="card">
+    <h3>Sector Ranking (~748 Nifty Total Market)</h3>
+    {% if not sectors %}
+    <p class="muted">No sector ranking recorded yet.</p>
+    {% else %}
+    <table class="tbl">
+      <thead><tr><th>Sector</th><th>N</th><th>1m RS</th><th>3m RS</th><th>6m RS</th><th>Uptrend</th><th>Events</th><th>Score</th></tr></thead>
+      <tbody>
+        {% for s in sectors %}
+        <tr>
+          <td>{{ s.sector }}</td>
+          <td>{{ s.stock_count }}</td>
+          <td>{{ s.rs_1m_pp if s.rs_1m_pp is not none else '—' }}</td>
+          <td>{{ s.rs_3m_pp if s.rs_3m_pp is not none else '—' }}</td>
+          <td>{{ s.rs_6m_pp if s.rs_6m_pp is not none else '—' }}</td>
+          <td>{{ s.pct_in_uptrend }}%</td>
+          <td>{{ s.event_net_score }}</td>
+          <td><strong>{{ s.composite_score }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>Active Watchlist</h3>
+    {% if not watchlist %}
+    <p class="muted">Watchlist is empty.</p>
+    {% else %}
+    <table class="tbl">
+      <thead><tr><th>Symbol</th><th>Entry</th><th>Range</th><th>Stop</th><th>Expires</th><th>Conv.</th></tr></thead>
+      <tbody>
+        {% for w in watchlist %}
+        <tr>
+          <td><strong>{{ w.symbol }}</strong><div class="muted" style="font-size:.75rem;">{{ w.source_tags | join(', ') }}</div></td>
+          <td>{{ w.entry_type }}</td>
+          <td>{{ "%.1f"|format(w.entry_low) }}–{{ "%.1f"|format(w.entry_high) }}</td>
+          <td>{{ "%.1f"|format(w.stop_price) }}</td>
+          <td>{{ w.expires_on }}</td>
+          <td>{{ "%.0f%%"|format(w.conviction * 100) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card" style="margin-bottom:1.25rem;">
+  <h3>Events Acted On</h3>
+  {% if not events %}
+  <p class="muted">No actionable events recorded yet.</p>
+  {% else %}
+  <table class="tbl">
+    <thead><tr><th>Action</th><th>Source</th><th>Symbols / Sectors</th><th>Title</th></tr></thead>
+    <tbody>
+      {% for ev in events %}
+      <tr>
+        <td><code>{{ ev.action }}</code></td>
+        <td>{{ ev.publisher }} ({{ ev.publishers | length }})</td>
+        <td>{{ (ev.symbols + ev.sectors) | join(', ') or '—' }}</td>
+        <td>{{ ev.title[:140] }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h3>Trading Journal</h3>
+  {% if not journal %}
+  <p class="muted">No journal entries yet.</p>
+  {% else %}
+  <table class="tbl">
+    <thead><tr><th>Symbol</th><th>Status</th><th>Conv.</th><th>Thesis &amp; Invalidation</th><th>Counterfactual Open</th></tr></thead>
+    <tbody>
+      {% for j in journal %}
+      <tr>
+        <td><strong>{{ j.symbol }}</strong><div class="muted" style="font-size:.75rem;">{{ j.entry_date or '' }} · {{ j.source_tags | join(', ') }}</div></td>
+        <td>{{ j.status }}</td>
+        <td>{{ "%.0f%%"|format(j.conviction * 100) }}</td>
+        <td>
+          <div>{{ j.thesis }}</div>
+          <div class="muted" style="font-size:.8rem;">Invalidation: {{ j.invalidation }}</div>
+          {% if j.pre_event_risk_note %}<div class="muted" style="font-size:.78rem;">Event risk: {{ j.pre_event_risk_note }}</div>{% endif %}
+        </td>
+        <td>{% if j.counterfactual_entry_px %}Rs {{ "%.2f"|format(j.counterfactual_entry_px) }}{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}
