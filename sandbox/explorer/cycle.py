@@ -667,9 +667,16 @@ def _run_evening_inner(
             )
             sector_ranks = rank_sectors(tradable_df, prices_map, bench_df, events=classified)
 
-            max_deep = int((ecfg.get("llm_budget") or {}).get("max_deep_research_per_evening", 8))
+            max_deep = int((ecfg.get("llm_budget") or {}).get("max_deep_research_per_evening", 5))
+            max_per_sec = int(u_cfg.get("max_candidates_per_sector", 2))
             candidates = discover_candidates(
-                tradable_df, prices_map, sector_ranks, events=classified, held_symbols=held_set, limit=max_deep
+                tradable_df,
+                prices_map,
+                sector_ranks,
+                events=classified,
+                held_symbols=held_set,
+                limit=max_deep,
+                max_per_sector=max_per_sec,
             )
             _log(
                 f"4/8 Mood={mood.mood} ({mood.score}/100) · Tradable={len(tradable_df)}/{len(uni_df)} · "
@@ -825,7 +832,9 @@ def _run_evening_inner(
             pending_journals: dict[str, dict[str, Any]] = {}
             proposed_buy_syms: set[str] = {p.symbol for p in proposals if p.side == "BUY"}
 
-            # 6a. Check previously researched active watchlist triggers first (promotes triggered WATCH -> BUY!)
+            # 6a. Check previously researched active watchlist triggers first (promotes price-triggered WATCH -> BUY).
+            # Never auto-buy `buy_now` WATCH entries: the agent deliberately chose WATCH (e.g. valuation/extension)
+            # rather than BUY; `buy_now` watchlist items require a catalyst (premarket/policy) or fresh re-evaluation.
             if lock_ok:
                 for wl_row in estore.active_watchlist(today=latest_session):
                     wsym = wl_row["symbol"]
@@ -835,6 +844,8 @@ def _run_evening_inner(
                     try:
                         wplan = ChartPlan.model_validate(wplan_raw)
                     except Exception:  # noqa: BLE001
+                        continue
+                    if wplan.entry_type == "buy_now":
                         continue
                     wpx = current_prices[wsym]
                     if is_chart_entry_triggered(wplan, wpx):

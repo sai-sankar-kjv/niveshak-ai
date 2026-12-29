@@ -349,3 +349,102 @@ def test_explorer_cli_live_progress_on_stderr_and_quiet_flag(tmp_path: Path, mon
     assert r_quiet.exit_code == 0
     assert json.loads(r_quiet.stdout)["ok"] is True
     assert r_quiet.stderr == ""
+
+
+def test_watch_buy_now_not_auto_bought_and_candidate_sector_diversity_cap(tmp_path: Path):
+    import numpy as np
+
+    from niveshak.models import DataEnvelope
+    from sandbox.explorer.chart import ChartPlan
+    from sandbox.explorer.cycle import run_evening
+    from sandbox.explorer.sectors import SectorRank, discover_candidates
+
+    # 1. WATCH item with entry_type="buy_now" MUST NOT auto-promote to BUY in step 6a,
+    #    whereas a WATCH item with entry_type="breakout" hitting its trigger band DOES promote!
+    db = tmp_path / "wl.db"
+    lock = tmp_path / "wl.lock"
+    estore = ExplorerStore(db)
+    estore.books.ensure_book("sandbox_explorer", kind="sim", strategy_id="explorer_v1", initial_capital=500_000.0)
+    estore.books.ensure_book("sandbox_rules_baseline", kind="sim", strategy_id="rules_momentum_v2", initial_capital=500_000.0)
+
+    idx = pd.bdate_range(end="2026-12-29", periods=280)
+    rng = np.random.default_rng(7)
+    base_c = 200.0 * np.cumprod(1.0 + rng.normal(0.001, 0.008, size=len(idx)))
+    df_now = pd.DataFrame(
+        {"Open": base_c, "High": base_c * 1.01, "Low": base_c * 0.99, "Close": base_c, "Volume": 800_000.0},
+        index=idx,
+    )
+    df_brk = df_now.copy()
+    df_brk.iloc[-1, df_brk.columns.get_loc("Close")] = 250.0
+
+    plan_now = ChartPlan(
+        symbol="WAITVAL", entry_type="buy_now", entry_low=190.0, entry_high=260.0,
+        stop_price=170.0, stop_rule="stop", exit_rule="exit",
+    )
+    plan_brk = ChartPlan(
+        symbol="BRKOUT", entry_type="breakout", entry_low=245.0, entry_high=260.0,
+        stop_price=220.0, stop_rule="stop", exit_rule="exit",
+    )
+    estore.upsert_watchlist(
+        symbol="WAITVAL", industry="Textiles", entry_type="buy_now", entry_low=190.0, entry_high=260.0,
+        stop_price=170.0, add_level=280.0, expires_on=date(2027, 1, 15), conviction=0.75,
+        source_tags=["strong_sector"], thesis_summary="Wait for better valuation",
+        plan=plan_now.model_dump(mode="json"), status="watching",
+    )
+    estore.upsert_watchlist(
+        symbol="BRKOUT", industry="Chemicals", entry_type="breakout", entry_low=245.0, entry_high=260.0,
+        stop_price=220.0, add_level=280.0, expires_on=date(2027, 1, 15), conviction=0.75,
+        source_tags=["strong_sector"], thesis_summary="Breakout above base",
+        plan=plan_brk.model_dump(mode="json"), status="watching",
+    )
+
+    class _StubDS:
+        def index_prices(self, ticker: str, refresh: bool = False):
+            return DataEnvelope(dataset="prices", data=df_now, as_of=date(2026, 12, 29))
+
+        def announcements(self, sym: str, refresh: bool = False):
+            return DataEnvelope(dataset="announcements", data=[])
+
+    # Run evening with empty new candidates (universe has only WAITVAL/BRKOUT, research returns PASS/no findings)
+    uni = pd.DataFrame([
+        {"symbol": "WAITVAL", "name": "Wait Val Ltd", "industry": "Textiles", "series": "EQ"},
+        {"symbol": "BRKOUT", "name": "Breakout Ltd", "industry": "Chemicals", "series": "EQ"},
+    ])
+    run_evening(
+        db_path=db, lock_path=lock, phase1_locks=[], ds=_StubDS(),
+        now_ist=datetime(2026, 12, 29, 21, 0, tzinfo=IST), use_llm=False, dry_run=False, notify=False,
+        events_fetcher=lambda: ([], []), eod_prices_override={"WAITVAL": df_now, "BRKOUT": df_brk},
+        universe_override=uni, surveillance_override={}, price_bands_override={},
+        vix_override=13.0, fii_dii_override={}, corporate_calendar_override=[],
+        deep_research_fn=lambda sym: {"research": {"llm_used": False, "research_failed": True}, "data": {}, "timeline": []},
+        run_baseline=False,
+    )
+    planned_syms = {i["symbol"] for i in estore.books.list_intents("sandbox_explorer", statuses=["PLANNED"])}
+    assert "BRKOUT" in planned_syms       # Breakout price-band trigger DID promote!
+    assert "WAITVAL" not in planned_syms  # Deliberate WATCH with buy_now did NOT auto-buy!
+
+    # 2. Candidate sector diversity: 5 Healthcare + 3 Textiles -> max_per_sector=2 picks at most 2 Healthcare in top 4!
+    up_c = np.linspace(100.0, 260.0, len(idx))
+    df_up = pd.DataFrame(
+        {"Open": up_c * 0.999, "High": up_c * 1.01, "Low": up_c * 0.99, "Close": up_c, "Volume": 800_000.0},
+        index=idx,
+    )
+    uni_div = pd.DataFrame(
+        [{"symbol": f"HC{i}", "name": f"Health {i}", "industry": "Healthcare", "series": "EQ"} for i in range(5)]
+        + [{"symbol": f"TX{i}", "name": f"Textile {i}", "industry": "Textiles", "series": "EQ"} for i in range(3)]
+    )
+    pmap_div = {s: df_up for s in uni_div["symbol"]}
+    sranks = [
+        SectorRank(sector="Healthcare", stock_count=5, composite_score=25.0),
+        SectorRank(sector="Textiles", stock_count=3, composite_score=20.0),
+    ]
+    cands = discover_candidates(uni_div, pmap_div, sranks, limit=4, max_per_sector=2)
+    hc_cnt = sum(1 for c in cands if c.industry == "Healthcare")
+    tx_cnt = sum(1 for c in cands if c.industry == "Textiles")
+    assert hc_cnt == 2 and tx_cnt == 2
+
+    # 3. Verify tuned config budget
+    ecfg = load_explorer_config()
+    assert ecfg["llm_budget"]["max_deep_research_per_evening"] == 5
+    assert ecfg["llm_budget"]["max_calls_per_run"] == 140
+    assert ecfg["universe"]["max_candidates_per_sector"] == 2

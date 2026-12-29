@@ -446,6 +446,7 @@ def discover_candidates(
     held_symbols: set[str] | None = None,
     limit: int = 8,
     top_sectors: int = 5,
+    max_per_sector: int = 2,
 ) -> list[CandidateIdea]:
     """Generate tagged research candidates from strong sectors, major events, unusual volume/price, and momentum."""
     held = {s.upper() for s in (held_symbols or set())}
@@ -536,4 +537,21 @@ def discover_candidates(
         )
 
     ideas.sort(key=lambda x: x.score, reverse=True)
-    return ideas[:limit]
+    if max_per_sector <= 0:
+        return ideas[:limit]
+    # Pass 1: diversify across strong sectors (at most `max_per_sector` per sector) so one sector never crowds out the run.
+    picked: list[CandidateIdea] = []
+    overflow: list[CandidateIdea] = []
+    sec_counts: dict[str, int] = {}
+    for idea in ideas:
+        if len(picked) >= limit:
+            break
+        if sec_counts.get(idea.industry, 0) < max_per_sector:
+            picked.append(idea)
+            sec_counts[idea.industry] = sec_counts.get(idea.industry, 0) + 1
+        else:
+            overflow.append(idea)
+    # Pass 2: backfill only if fewer than `limit` unique-sector candidates exist (e.g. narrow/small universes).
+    if len(picked) < limit and overflow:
+        picked.extend(overflow[: limit - len(picked)])
+    return picked

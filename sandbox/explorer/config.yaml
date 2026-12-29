@@ -30,6 +30,7 @@ universe:
   exclude_reits: true
   min_adtv_cr: 5.0
   min_circuit_band_pct: 5.0
+  max_candidates_per_sector: 2
 
 charts:
   # Updated from sandbox/explorer/chart_backtest_results.json (only entries beating buy_now in BOTH dev & holdout)
@@ -54,9 +55,9 @@ freshness_max_age_days:
   fundamentals_lag: 15
 
 llm_budget:
-  max_deep_research_per_evening: 8  # applies ONLY to Explorer LLM research, never to cloned rules_only baseline
-  max_calls_per_run: 75
-  max_calls_per_day: 120
+  max_deep_research_per_evening: 5  # ~24-25 LLM calls/stock -> 5 diverse stocks fits cleanly inside max_calls_per_run
+  max_calls_per_run: 140            # covers 5 deep-researched stocks + event tagging + holding thesis reviews
+  max_calls_per_day: 200
   monthly_ai_cost_rs: null          # set rupee monthly cost (e.g. 2000) to deduct from net NAV; null = noted as excluded
 
 # Simulation-calibrated across 94 start dates (2018-25): 28-35% false stops on equal trader, 70-73% detection of -25%/yr lag
