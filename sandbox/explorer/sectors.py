@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import date
 from typing import Any, Literal
 
@@ -134,6 +135,7 @@ def update_universe_eod_prices(
     bhavcopy_df: pd.DataFrame | None = None,
     chunk_size: int = 80,
     fetch_missing: bool = True,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Maintain ~748-stock EOD OHLCV efficiently: append NSE bulk bhavcopy bar + chunked yf.download only for missing."""
     out: dict[str, pd.DataFrame] = {}
@@ -146,9 +148,16 @@ def update_universe_eod_prices(
         else:
             need_hist.append(sym)
 
+    if on_progress:
+        on_progress(f"EOD cache: {len(out)} cached, {len(need_hist)} missing")
+
     if fetch_missing and need_hist:
-        for i in range(0, len(need_hist), chunk_size):
+        total_chunks = (len(need_hist) + chunk_size - 1) // chunk_size
+        for chunk_idx, i in enumerate(range(0, len(need_hist), chunk_size), 1):
             batch = need_hist[i : i + chunk_size]
+            if on_progress:
+                done_so_far = min(i + len(batch), len(need_hist))
+                on_progress(f"Downloading Yahoo EOD chunk {chunk_idx}/{total_chunks} ({done_so_far}/{len(need_hist)} symbols)...")
             tickers = [f"{s}.NS" for s in batch]
             try:
                 raw = yf.download(tickers, period="18mo", auto_adjust=True, progress=False, threads=False, group_by="ticker")
@@ -174,6 +183,7 @@ def update_universe_eod_prices(
     # On ex-dividend / ex-bonus / ex-split dates, raw bhavcopy would inject an unadjusted discontinuity, so
     # re-download a clean auto_adjust=True history from Yahoo instead of mixing adjusted + unadjusted prices.
     discontinuous: list[str] = []
+    appended = 0
     if isinstance(bhavcopy_df, pd.DataFrame) and not bhavcopy_df.empty:
         for sym, df in list(out.items()):
             if sym not in bhavcopy_df.index:
@@ -207,10 +217,17 @@ def update_universe_eod_prices(
                     index=pd.DatetimeIndex([ts]),
                 )
                 out[sym] = pd.concat([df, new_row])
+                appended += 1
+        if on_progress:
+            on_progress(
+                f"NSE bhavcopy overlay: {appended} appended, {len(discontinuous)} ex-date adjusted refresh(es)"
+            )
 
     if fetch_missing and discontinuous:
         for i in range(0, len(discontinuous), chunk_size):
             batch = discontinuous[i : i + chunk_size]
+            if on_progress:
+                on_progress(f"Refreshing adjusted Yahoo history for {len(batch)} ex-date symbol(s)...")
             tickers = [f"{s}.NS" for s in batch]
             try:
                 raw = yf.download(tickers, period="18mo", auto_adjust=True, progress=False, threads=False, group_by="ticker")

@@ -203,8 +203,13 @@ def _run_matched_baseline_evening(
     settings: dict[str, Any],
     hard_surveillance_symbols: set[str] | None = None,
     dry_run: bool = False,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run cloned `rules_only` (Nifty 200) inside explorer.db — full parity with Phase 1 & EXEMPT from 8-stock LLM cap."""
+    def _log(msg: str) -> None:
+        if on_progress:
+            on_progress(f"[baseline] {msg}")
+
     iso = isolate_kernel_settings(settings)
     kcfg = iso["kernel"]
     pcfg = iso["portfolio"]
@@ -235,6 +240,7 @@ def _run_matched_baseline_evening(
     # Scan held baseline stocks deterministically (save_reports=False) to trail stops upward like Phase 1 Sentinel!
     held_rows: list[tuple[InvestmentMemo, str | None]] = []
     if held_syms:
+        _log(f"scanning {len(held_syms)} open holding(s) for trailing stops...")
         held_rows, _hf = run_universe_scan(
             held_syms,
             ds=ds,
@@ -245,6 +251,7 @@ def _run_matched_baseline_evening(
             persist_shared_state=False,
             save_reports=False,
             settings=iso,
+            on_progress=lambda i, tot, sym: _log(f"holding [{i}/{tot}] {sym}"),
         )
     proposed_stops: dict[str, float] = {}
     for m, _ in held_rows:
@@ -296,6 +303,7 @@ def _run_matched_baseline_evening(
         finalists_count = len(finalists)
         held_done = {m.symbol for m, _ in held_rows}
         remaining = [sym for sym in finalists if sym not in held_done]
+        _log(f"monthly rebalance DUE ({period_key}): scanning {len(remaining)}/{finalists_count} Nifty 200 finalists...")
         # Deterministic Screener scan across ALL ~49 finalists using current book NAV (never capped at 8!)
         rest_rows, _fails = (
             run_universe_scan(
@@ -308,6 +316,7 @@ def _run_matched_baseline_evening(
                 persist_shared_state=False,
                 save_reports=False,
                 settings=iso,
+                on_progress=lambda i, tot, sym: _log(f"rebalance finalist [{i}/{tot}] {sym}"),
             )
             if remaining
             else ([], [])
@@ -386,6 +395,7 @@ def run_evening(
     corporate_calendar_override: list[ev_mod.CompanyCalendarItem] | None = None,
     deep_research_fn: Callable[[str], dict[str, Any]] | None = None,
     run_baseline: bool = True,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """21:00 IST evening pipeline: events -> mood -> 748-stock sectors -> candidates -> research -> chart -> risk -> journal."""
     load_dotenv()
@@ -415,7 +425,7 @@ def run_evening(
             universe_override=universe_override, surveillance_override=surveillance_override,
             price_bands_override=price_bands_override, vix_override=vix_override,
             fii_dii_override=fii_dii_override, corporate_calendar_override=corporate_calendar_override,
-            deep_research_fn=deep_research_fn, run_baseline=run_baseline,
+            deep_research_fn=deep_research_fn, run_baseline=run_baseline, on_progress=on_progress,
         )
     except Exception as e:
         if notify and not dry_run:
@@ -453,7 +463,13 @@ def _run_evening_inner(
     corporate_calendar_override: list[ev_mod.CompanyCalendarItem] | None,
     deep_research_fn: Callable[[str], dict[str, Any]] | None,
     run_baseline: bool,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
+    def _log(msg: str) -> None:
+        if on_progress:
+            on_progress(msg)
+
+    _log(f"Starting Explorer evening run (dry_run={dry_run}, llm={use_llm}, baseline={run_baseline})")
 
     estore = ExplorerStore(db_path or (ROOT / ecfg.get("db_path", "data/sandbox/explorer.db")))
     book_id, base_id = _ensure_explorer_books(estore, ecfg)
@@ -496,6 +512,7 @@ def _run_evening_inner(
 
         with track_llm_usage(budget_calls=budget if use_llm else 0) as tracker:
             # 1. Load ~748-stock Nifty Total Market universe (excluding 3 REITs/InvITs)
+            _log("1/8 Loading Nifty Total Market universe (excluding REITs/InvITs)...")
             if universe_override is not None:
                 uni_df = universe_override.copy()
             else:
@@ -505,8 +522,10 @@ def _run_evening_inner(
             sym_names = {str(r["symbol"]).upper(): str(r.get("name") or "") for _, r in uni_df.iterrows()}
             sym_inds = {str(r["symbol"]).upper(): str(r.get("industry") or "Unknown") for _, r in uni_df.iterrows()}
             known_sectors = sorted({v for v in sym_inds.values() if v and v != "Unknown"})
+            _log(f"Universe ready: {len(uni_df)} equities across {len(known_sectors)} sectors")
 
             # 2. Update EOD prices via NSE bulk bhavcopy + chunked yf.download
+            _log("2/8 Updating EOD prices (cache + NSE bulk bhavcopy)...")
             if eod_prices_override is not None:
                 prices_map = dict(eod_prices_override)
             else:
@@ -518,8 +537,13 @@ def _run_evening_inner(
                     if c_entry and isinstance(c_entry.data, pd.DataFrame) and len(c_entry.data) >= 60:
                         cached_p[sym] = c_entry.data
                 prices_map = update_universe_eod_prices(
-                    uni_df["symbol"].tolist(), cached_p, bhavcopy_df=bhav_df, fetch_missing=True
+                    uni_df["symbol"].tolist(),
+                    cached_p,
+                    bhavcopy_df=bhav_df,
+                    fetch_missing=True,
+                    on_progress=on_progress,
                 )
+                persisted = 0
                 for sym, df in prices_map.items():
                     prev_df = cached_p.get(sym)
                     if prev_df is None or len(df) != len(prev_df) or df.index[-1] != prev_df.index[-1]:
@@ -530,6 +554,9 @@ def _run_evening_inner(
                             df,
                             as_of=df.index[-1].date(),
                         )
+                        persisted += 1
+                if persisted:
+                    _log(f"Persisted {persisted} updated EOD series into explorer.db")
 
             bench_env = service.index_prices(yahoo_mod.NIFTY500)
             bench_df = bench_env.data if (bench_env.ok and isinstance(bench_env.data, pd.DataFrame)) else None
@@ -539,8 +566,10 @@ def _run_evening_inner(
                 else max((df.index[-1].date() for df in prices_map.values() if not df.empty), default=today)
             )
             target_session = next_trading_day(latest_session, holidays)
+            _log(f"EOD ready: {len(prices_map)} symbols · session {latest_session} -> target {target_session}")
 
             # 3. Fetch, wire-dedupe, match, tag & classify events
+            _log("3/8 Fetching NSE announcements, corporate calendar & RSS event feeds...")
             if events_fetcher is not None:
                 raw_events, ev_warns = events_fetcher()
             else:
@@ -553,6 +582,8 @@ def _run_evening_inner(
 
             matched = ev_mod.match_universe_symbols(raw_events, sym_names, sym_inds)
             deduped = ev_mod.corroborate_and_dedupe_events(matched)
+            tag_note = " (tagging with LLM...)" if (use_llm and deduped) else ""
+            _log(f"Events: {len(raw_events)} raw -> {len(deduped)} deduped{tag_note}")
             if use_llm and deduped:
                 try:
                     deduped, tag_warns = ev_mod.tag_events_with_llm(
@@ -639,6 +670,11 @@ def _run_evening_inner(
             max_deep = int((ecfg.get("llm_budget") or {}).get("max_deep_research_per_evening", 8))
             candidates = discover_candidates(
                 tradable_df, prices_map, sector_ranks, events=classified, held_symbols=held_set, limit=max_deep
+            )
+            _log(
+                f"4/8 Mood={mood.mood} ({mood.score}/100) · Tradable={len(tradable_df)}/{len(uni_df)} · "
+                f"Top sectors: {', '.join(sr.sector for sr in sector_ranks[:3])} · "
+                f"Candidates ({len(candidates)}): {', '.join(c.symbol for c in candidates)}"
             )
 
             current_prices = {
@@ -837,10 +873,16 @@ def _run_evening_inner(
 
             # 6b. Deep research + chart plan + conviction decision on up to 8 new candidates
             if lock_ok:
-                for cand in candidates[:max_deep]:
+                cands_to_run = candidates[:max_deep]
+                _log(f"5/8 Deep-researching {len(cands_to_run)} candidate(s) (LLM call budget: {budget})...")
+                for c_idx, cand in enumerate(cands_to_run, 1):
                     sym = cand.symbol
                     if sym not in prices_map or sym in proposed_buy_syms:
                         continue
+                    _log(
+                        f"  [{c_idx}/{len(cands_to_run)}] {sym} ({cand.industry}, "
+                        f"sources={','.join(cand.sources)}) — running research..."
+                    )
                     try:
                         ch = analyze_chart(prices_map[sym])
                     except ValueError:
@@ -860,7 +902,14 @@ def _run_evening_inner(
                         if deep_research_fn is not None:
                             r_out = deep_research_fn(sym)
                         else:
-                            st_res = pipe.run(sym, capital=book_nav, llm=use_llm, research=True, with_documents=use_llm)
+                            st_res = pipe.run(
+                                sym,
+                                capital=book_nav,
+                                llm=use_llm,
+                                research=True,
+                                with_documents=use_llm,
+                                on_step=(lambda step_name, _s=sym: _log(f"      {_s}: {step_name}")) if on_progress else None,
+                            )
                             res_state = st_res.get("research") or {}
                             r_out = {
                                 "research": res_state,
@@ -868,10 +917,12 @@ def _run_evening_inner(
                                 "timeline": res_state.get("timeline") or [],
                             }
                     except LLMBudgetExceeded as e:
+                        _log(f"  LLM call budget reached ({e}) — stopping further LLM research")
                         alerts.append(str(e))
                         use_llm = False
                         break
                     except Exception as e:  # noqa: BLE001
+                        _log(f"  [{c_idx}/{len(cands_to_run)}] {sym} -> research error: {e}")
                         blocked_buys.append(f"{sym}: research error ({e})")
                         continue
                     researched_count += 1
@@ -885,9 +936,11 @@ def _run_evening_inner(
                     res_failed = bool(r_dict.get("research_failed")) or (use_llm and not bool(r_dict.get("llm_used")))
 
                     if not fresh_ok:
+                        _log(f"  [{c_idx}/{len(cands_to_run)}] {sym} -> BLOCKED (stale: {'; '.join(stale_reasons)})")
                         blocked_buys.append(f"{sym}: stale data ({'; '.join(stale_reasons)})")
                         continue
                     if res_failed:
+                        _log(f"  [{c_idx}/{len(cands_to_run)}] {sym} -> BLOCKED (research failed)")
                         blocked_buys.append(f"{sym}: research failed ({r_dict.get('failure_reason') or 'llm not used'})")
                         continue
 
@@ -918,9 +971,14 @@ def _run_evening_inner(
                         )
                         alerts.extend(dwarns)
                     except LLMBudgetExceeded as e:
+                        _log(f"  LLM call budget reached during decision ({e})")
                         alerts.append(str(e))
                         use_llm = False
                         break
+                    _log(
+                        f"  [{c_idx}/{len(cands_to_run)}] {sym} -> {dec.action} "
+                        f"(wt={dec.target_weight_pct:.1f}%, conv={dec.conviction:.2f}, llm_calls={tracker.calls}/{budget})"
+                    )
 
                     if dec.action == "PASS":
                         continue
@@ -971,6 +1029,7 @@ def _run_evening_inner(
 
             # 7. Enforce unmodified RiskGuard (9999 limits, 25%/40% caps, 2% min starter) and create intents + planned journals
             risk_out = RiskGuard(estore.books, rg_cfg).filter_and_clip(book_id, proposals, current_prices)
+            _log(f"6/8 RiskGuard: {len(risk_out.approved)} approved, {len(risk_out.rejected)} rejected")
             sim = SimBroker()
             if not dry_run:
                 for p in risk_out.approved:
@@ -1004,6 +1063,8 @@ def _run_evening_inner(
                         )
 
             # 8. Matched `rules_only` baseline (Nifty 200, full Phase 1 parity & exempt from 8-stock LLM cap)
+            if run_baseline:
+                _log("7/8 Running matched Nifty 200 rules_only baseline...")
             base_summary = (
                 _run_matched_baseline_evening(
                     estore,
@@ -1017,10 +1078,12 @@ def _run_evening_inner(
                     settings=s,
                     hard_surveillance_symbols=hard_surv,
                     dry_run=dry_run,
+                    on_progress=on_progress,
                 )
                 if run_baseline
                 else {"skipped": True}
             )
+            _log("8/8 Syncing lessons, NAV, shutdown check & digest...")
 
             # 9. Sync lessons, record prorated AI cost & daily NAV, and check simulation-calibrated shutdown
             tcfg = s.get("tax") or {}
@@ -1108,6 +1171,7 @@ def _run_evening_inner(
                     alert_source="explorer evening",
                 )
 
+            _log(f"Evening run complete: {summary_txt}")
             return {
                 "ok": True,
                 "latest_session": str(latest_session),
@@ -1140,6 +1204,7 @@ def run_premarket(
     force_window: bool = False,
     events_fetcher: Callable[[], tuple[list[ev_mod.MarketEvent], list[str]]] | None = None,
     symbol_names_override: dict[str, str] | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """08:30 IST pre-market check: cancel queued buys on bad overnight news, queue NSE forced exits, trigger watchlist."""
     load_dotenv()
@@ -1164,6 +1229,7 @@ def run_premarket(
             ecfg=ecfg, s=s, now_i=now_i, today=today, started_at=started_at,
             db_path=db_path, lock_path=lock_path, ds=ds, dry_run=dry_run, notify=notify,
             events_fetcher=events_fetcher, symbol_names_override=symbol_names_override,
+            on_progress=on_progress,
         )
     except Exception as e:
         if notify and not dry_run:
@@ -1190,7 +1256,13 @@ def _run_premarket_inner(
     notify: bool,
     events_fetcher: Callable[[], tuple[list[ev_mod.MarketEvent], list[str]]] | None,
     symbol_names_override: dict[str, str] | None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
+    def _log(msg: str) -> None:
+        if on_progress:
+            on_progress(msg)
+
+    _log(f"Starting Explorer pre-market check (dry_run={dry_run})...")
     estore = ExplorerStore(db_path or (ROOT / ecfg.get("db_path", "data/sandbox/explorer.db")))
     book_id, _base_id = _ensure_explorer_books(estore, ecfg)
     book = estore.books.get_book(book_id)
@@ -1385,6 +1457,10 @@ def _run_premarket_inner(
                 _dispatch_explorer_msg(
                     f"Explorer Pre-Market {today}", body, s, spool_on_failure=True, alert_source="explorer premarket"
                 )
+        _log(
+            f"Pre-market complete: cancelled_buys={len(cancelled_buys)}, "
+            f"queued_exits={len(queued_exits)}, added_watchlist_buys={len(added_watchlist_buys)}"
+        )
         return {
             "ok": True,
             "cancelled_buys": cancelled_buys,
@@ -1412,6 +1488,7 @@ def run_execute(
     price_bands_override: dict[str, dict[str, Any]] | None = None,
     intraday_events_fetcher: Callable[[], list[ev_mod.MarketEvent]] | None = None,
     uninstall_plists_fn: Callable[[str | None], Any] | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """09:33 / 11:03 / 14:03 IST tick: serial 1m quotes, pre-Trader sell/circuit deferral, shared baseline fills, shutdown."""
     load_dotenv()
@@ -1439,6 +1516,7 @@ def run_execute(
             force_window=force_window, quotes_override=quotes_override,
             prev_closes_override=prev_closes_override, price_bands_override=price_bands_override,
             intraday_events_fetcher=intraday_events_fetcher, uninstall_plists_fn=uninstall_plists_fn,
+            on_progress=on_progress,
         )
     except Exception as e:
         if notify and not dry_run:
@@ -1470,7 +1548,13 @@ def _run_execute_inner(
     price_bands_override: dict[str, dict[str, Any]] | None,
     intraday_events_fetcher: Callable[[], list[ev_mod.MarketEvent]] | None,
     uninstall_plists_fn: Callable[[str | None], Any] | None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
+    def _log(msg: str) -> None:
+        if on_progress:
+            on_progress(msg)
+
+    _log(f"Starting Explorer execute tick ({now_i:%H:%M} IST, dry_run={dry_run})...")
     estore = ExplorerStore(db_path or (ROOT / ecfg.get("db_path", "data/sandbox/explorer.db")))
     book_id, base_id = _ensure_explorer_books(estore, ecfg)
     book = estore.books.get_book(book_id)
@@ -1640,6 +1724,7 @@ def _run_execute_inner(
         if quotes_override is not None:
             quotes = dict(quotes_override)
         elif needed_syms:
+            _log(f"Fetching serial 1m Yahoo quotes for {len(needed_syms)} symbol(s)...")
             quotes = fetch_serial_1m_quotes(
                 sorted(needed_syms),
                 now_ist=now_i,
@@ -1647,6 +1732,7 @@ def _run_execute_inner(
                 min_completed_bars=int(pcfg.get("min_completed_bars", 5)),
                 timeout_s=float(pcfg.get("per_symbol_timeout_s", 15.0)),
                 retries=int(pcfg.get("retries", 2)),
+                on_progress=on_progress,
             )
         else:
             quotes = {}
@@ -1721,6 +1807,10 @@ def _run_execute_inner(
                 restore_deferred_sells(estore.books, deferred_ids, dry_run=dry_run)
 
             exec_results[bid] = tr_sum.model_dump(mode="json")
+            _log(
+                f"Executed {bid}: {tr_sum.filled_buys} buy(s), {tr_sum.filled_sells} sell(s), "
+                f"{tr_sum.skipped_buys} skipped, {len(d_notes)} deferred sell(s)"
+            )
 
         # 5. Reconcile Explorer journal states: promote filled `planned -> open`, cancel unfilled, close exited!
         if not dry_run:

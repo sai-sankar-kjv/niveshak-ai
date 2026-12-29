@@ -115,13 +115,16 @@ def fetch_serial_1m_quotes(
     timeout_s: float = 15.0,
     retries: int = 2,
     fetcher: Callable[[str], pd.DataFrame] | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, LiveQuote]:
     """Fetch Yahoo 1m quotes serially (one stock at a time with per-call timeout) to eliminate SQLite cache locks."""
     now_i = (now_ist or datetime.now(IST)).astimezone(IST)
     fn = fetcher or _download_1m_single
     out: dict[str, LiveQuote] = {}
+    ordered = list(dict.fromkeys(s.strip().upper() for s in symbols if s))
+    total = len(ordered)
 
-    for raw_sym in dict.fromkeys(s.strip().upper() for s in symbols if s):
+    for idx, raw_sym in enumerate(ordered, 1):
         last_err = ""
         quote: LiveQuote | None = None
         for attempt in range(max(1, int(retries) + 1)):
@@ -147,7 +150,11 @@ def fetch_serial_1m_quotes(
             if attempt < retries:
                 time.sleep(0.4 * (attempt + 1))
 
-        out[raw_sym] = quote or LiveQuote(symbol=raw_sym, fresh=False, reason=f"1m fetch failed ({last_err})")
+        final_q = quote or LiveQuote(symbol=raw_sym, fresh=False, reason=f"1m fetch failed ({last_err})")
+        out[raw_sym] = final_q
+        if on_progress:
+            status = f"Rs {final_q.ltp:,.2f} (fresh)" if (final_q.fresh and final_q.ltp) else f"skipped: {final_q.reason}"
+            on_progress(f"1m quote [{idx}/{total}] {raw_sym} -> {status}")
     return out
 
 

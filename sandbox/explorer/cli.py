@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
+import sys
+import time
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import typer
 
@@ -17,9 +22,24 @@ from sandbox.explorer.schedule import (
 from sandbox.explorer.shutdown import evaluate_shutdown
 from sandbox.explorer.store import ExplorerStore, load_explorer_config
 
+IST = ZoneInfo("Asia/Kolkata")
 app = typer.Typer(help="Niveshak Explorer — Phase 2 autonomous paper trader (SimBroker only)")
 sched_app = typer.Typer(help="Manage staggered macOS LaunchAgents for Explorer")
 app.add_typer(sched_app, name="schedule")
+
+
+def _make_progress_printer(quiet: bool) -> Callable[[str], None] | None:
+    """Return a stderr timestamp+elapsed live progress logger (keeps stdout clean JSON)."""
+    if quiet:
+        return None
+    t0 = time.monotonic()
+
+    def _emit(msg: str) -> None:
+        now_s = datetime.now(IST).strftime("%H:%M:%S")
+        elapsed = time.monotonic() - t0
+        print(f"[{now_s} IST +{elapsed:5.1f}s] {msg}", file=sys.stderr, flush=True)
+
+    return _emit
 
 
 @app.command()
@@ -28,12 +48,14 @@ def evening(
     no_llm: bool = typer.Option(False, help="Run deterministically without LLM calls"),
     force_window: bool = typer.Option(False, help="Bypass IST wake-from-sleep window guard"),
     no_baseline: bool = typer.Option(False, help="Skip matched rules_only baseline scan"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress live progress lines on stderr"),
     db: Path | None = typer.Option(None, help="Override Explorer SQLite database path"),
 ) -> None:
     """Run the 21:00 IST evening discovery, research, chart plan, and decision cycle."""
     res = run_evening(
         db_path=db, use_llm=not no_llm, dry_run=dry_run, notify=not dry_run,
         force_window=force_window, run_baseline=not no_baseline,
+        on_progress=_make_progress_printer(quiet),
     )
     typer.echo(json.dumps(res, indent=2, default=str))
     if not res.get("ok") and not res.get("skipped"):
@@ -44,10 +66,14 @@ def evening(
 def premarket(
     dry_run: bool = typer.Option(False, help="Run without modifying queued intents"),
     force_window: bool = typer.Option(False, help="Bypass 08:15-09:10 IST window guard"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress live progress lines on stderr"),
     db: Path | None = typer.Option(None, help="Override Explorer SQLite database path"),
 ) -> None:
     """Run the 08:30 IST overnight-news pre-market check."""
-    res = run_premarket(db_path=db, dry_run=dry_run, notify=not dry_run, force_window=force_window)
+    res = run_premarket(
+        db_path=db, dry_run=dry_run, notify=not dry_run, force_window=force_window,
+        on_progress=_make_progress_printer(quiet),
+    )
     typer.echo(json.dumps(res, indent=2, default=str))
     if not res.get("ok") and not res.get("skipped"):
         raise typer.Exit(1)
@@ -57,10 +83,14 @@ def premarket(
 def execute(
     dry_run: bool = typer.Option(False, help="Simulate without recording fills"),
     force_window: bool = typer.Option(False, help="Bypass 09:20-15:15 IST window / holiday guard"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress live progress lines on stderr"),
     db: Path | None = typer.Option(None, help="Override Explorer SQLite database path"),
 ) -> None:
     """Run the 09:33 / 11:03 / 14:03 IST simulated execution & intraday check."""
-    res = run_execute(db_path=db, dry_run=dry_run, notify=not dry_run, force_window=force_window)
+    res = run_execute(
+        db_path=db, dry_run=dry_run, notify=not dry_run, force_window=force_window,
+        on_progress=_make_progress_printer(quiet),
+    )
     typer.echo(json.dumps(res, indent=2, default=str))
     if not res.get("ok") and not res.get("skipped"):
         raise typer.Exit(1)

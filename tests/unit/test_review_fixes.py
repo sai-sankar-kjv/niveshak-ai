@@ -325,3 +325,27 @@ def test_premarket_rss_symbol_matching_journal_lifecycle_roundtrips_prorated_ai_
     # Strict _rebase_return_pct: returns None when < 2 rows exist on/after start_date (never falls back to all-time!)
     p1_rows = [{"as_of": "2026-12-01", "modelled_nav": 500_000}, {"as_of": "2026-12-29", "modelled_nav": 560_000}]
     assert web_app._rebase_return_pct(p1_rows, start_date="2026-12-29") is None
+
+
+def test_explorer_cli_live_progress_on_stderr_and_quiet_flag(tmp_path: Path, monkeypatch):
+    from sandbox.explorer import cli as exp_cli
+
+    def fake_premarket(**kw):
+        cb = kw.get("on_progress")
+        if cb:
+            cb("Fetching overnight events...")
+            cb("Pre-market complete")
+        return {"ok": True, "cancelled_buys": [], "queued_exits": [], "added_watchlist_buys": [], "warnings": []}
+
+    monkeypatch.setattr(exp_cli, "run_premarket", fake_premarket)
+    runner = CliRunner()
+
+    r_live = runner.invoke(exp_cli.app, ["premarket", "--dry-run", "--force-window"])
+    assert r_live.exit_code == 0
+    assert json.loads(r_live.stdout)["ok"] is True
+    assert "IST +" in r_live.stderr and "Fetching overnight events..." in r_live.stderr
+
+    r_quiet = runner.invoke(exp_cli.app, ["premarket", "--dry-run", "--force-window", "--quiet"])
+    assert r_quiet.exit_code == 0
+    assert json.loads(r_quiet.stdout)["ok"] is True
+    assert r_quiet.stderr == ""
