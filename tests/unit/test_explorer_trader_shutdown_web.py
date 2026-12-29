@@ -374,12 +374,21 @@ def test_evening_fail_closed_and_premarket_cancels_bad_news_and_web_readonly(tmp
     # Dashboard /explorer renders cleanly in read-only mode against `db`
     from niveshak.web import app as web_app
 
+    estore_ui = ExplorerStore(db)
+    estore_ui.upsert_watchlist(
+        symbol="PGIL", industry="Textiles", entry_type="buy_now", entry_low=1740.0, entry_high=1830.0,
+        stop_price=1332.68, add_level=1919.0, expires_on=date(2027, 1, 13), conviction=0.7,
+        source_tags=["strong_sector"], thesis_summary="Cash conversion and debt make immediate entry unattractive.",
+        plan={}, status="watching",
+    )
     orig_ctx = web_app._explorer_page_context
     monkeypatch.setattr(web_app, "_explorer_page_context", lambda: orig_ctx(db))
     client = TestClient(web_app.app)
     resp = client.get("/explorer")
     assert resp.status_code == 200
     assert "Explorer" in resp.text and "Rebased Comparison" in resp.text
+    assert "watch (no auto-buy)" in resp.text
+    assert "Cash conversion and debt make immediate entry unattractive." in resp.text
 
 
 def test_track3_isolation_and_spdx_headers():

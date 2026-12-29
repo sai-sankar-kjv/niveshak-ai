@@ -116,14 +116,18 @@
     <p class="muted">Watchlist is empty.</p>
     {% else %}
     <table class="tbl">
-      <thead><tr><th>Symbol</th><th>Entry</th><th>Range</th><th>Stop</th><th>Expires</th><th>Conv.</th></tr></thead>
+      <thead><tr><th>Symbol &amp; Note</th><th>Trigger</th><th>Range</th><th>Stop</th><th>Expires</th><th>Watch Conf.</th></tr></thead>
       <tbody>
         {% for w in watchlist %}
         <tr>
-          <td><strong>{{ w.symbol }}</strong><div class="muted" style="font-size:.75rem;">{{ w.source_tags | join(', ') }}</div></td>
-          <td>{{ w.entry_type }}</td>
-          <td>{{ "%.1f"|format(w.entry_low) }}–{{ "%.1f"|format(w.entry_high) }}</td>
-          <td>{{ "%.1f"|format(w.stop_price) }}</td>
+          <td>
+            <strong>{{ w.symbol }}</strong>
+            <div class="muted" style="font-size:.75rem;">{{ w.source_tags | join(', ') }}</div>
+            {% if w.thesis_summary %}<div class="muted" style="font-size:.78rem;margin-top:.2rem;">{{ w.thesis_summary }}</div>{% endif %}
+          </td>
+          <td>{% if w.entry_type == 'buy_now' %}watch (no auto-buy){% else %}{{ w.entry_type }}{% endif %}</td>
+          <td>Rs {{ "%.1f"|format(w.entry_low) }}–{{ "%.1f"|format(w.entry_high) }}</td>
+          <td>Rs {{ "%.1f"|format(w.stop_price) }}</td>
           <td>{{ w.expires_on }}</td>
           <td>{{ "%.0f%%"|format(w.conviction * 100) }}</td>
         </tr>
