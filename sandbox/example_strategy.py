@@ -20,12 +20,12 @@ from zoneinfo import ZoneInfo
 from niveshak.broker import SimBroker
 from niveshak.config import ROOT, get_settings
 from niveshak.data.cache import Store
+from niveshak.kernel.risk import OrderProposal, RiskGuard
+from niveshak.kernel.scorecard import compute_book_nav
+from niveshak.kernel.store import BookStore
+from niveshak.kernel.strategy import Strategy, StrategyContext, StrategyOutput
+from niveshak.kernel.trader import Trader
 from niveshak.models import Facts, InvestmentMemo, Rating
-from niveshak.swarm.risk import OrderProposal, RiskGuard
-from niveshak.swarm.scorecard import compute_book_nav
-from niveshak.swarm.store import BookStore
-from niveshak.swarm.strategy import Strategy, StrategyContext, StrategyOutput
-from niveshak.swarm.trader import Trader
 
 IST = ZoneInfo("Asia/Kolkata")
 BOOK_ID = "sandbox_example_top_n"
@@ -54,7 +54,7 @@ class SandboxTopNMomentumStrategy:
             key=_mom,
             reverse=True,
         )
-        slot_amt = nav * min(float(ctx.swarm_cfg.get("max_position_pct", 10.0)), 100.0 / max(self.top_n, 1)) / 100.0
+        slot_amt = nav * min(float(ctx.kernel_cfg.get("max_position_pct", 10.0)), 100.0 / max(self.top_n, 1)) / 100.0
         proposals: list[OrderProposal] = []
         for m in buys[: self.top_n]:
             qty = int(slot_amt // float(m.price))
@@ -76,7 +76,7 @@ class SandboxTopNMomentumStrategy:
 def run_demo(db_path: Path | None = None) -> dict:
     """Self-contained offline smoke run against an isolated SQLite DB under data/sandbox/."""
     s = get_settings()
-    scfg = dict(s.get("swarm") or {})
+    scfg = dict((s.get("kernel") or s.get("swarm")) or {})
     tcfg = dict(s.get("tax") or {})
     target_db = db_path or (ROOT / "data" / "sandbox" / "example.db")
     target_db.parent.mkdir(parents=True, exist_ok=True)
@@ -107,7 +107,7 @@ def run_demo(db_path: Path | None = None) -> dict:
     strategy: Strategy = SandboxTopNMomentumStrategy(top_n=2)
     out = strategy.propose(StrategyContext(
         book_id=BOOK_ID, as_of=today, memos=memos, current_prices=prices, rebalance_due=True,
-        portfolio_cfg=dict(s.get("portfolio") or {}), tax_cfg=tcfg, swarm_cfg=scfg, llm_cfg={},
+        portfolio_cfg=dict(s.get("portfolio") or {}), tax_cfg=tcfg, kernel_cfg=scfg, llm_cfg={},
         book_store=bs, use_llm=False,
     ))
     risk_out = RiskGuard(bs, scfg).filter_and_clip(BOOK_ID, out.proposals, prices)
@@ -119,7 +119,7 @@ def run_demo(db_path: Path | None = None) -> dict:
             industry=p.industry, side=p.side, action=p.action, qty=p.qty,
             decision_price=p.decision_price, stop_price=p.stop_price, reason=p.reason,
         )
-    summary = Trader(bs, sim, swarm_cfg=scfg, tax_cfg=tcfg).execute_book(
+    summary = Trader(bs, sim, kernel_cfg=scfg, tax_cfg=tcfg).execute_book(
         BOOK_ID, now_ist=datetime(2026, 12, 29, 9, 35, tzinfo=IST), force_window=True
     )
     nav = compute_book_nav(bs, BOOK_ID, prices, tax_cfg=tcfg)

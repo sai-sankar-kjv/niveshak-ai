@@ -198,11 +198,57 @@ watch:                         # daily portfolio watchdog (`niveshak watch` & `n
   webex_cli_path: ""           # optional explicit path to `webex` binary (auto-detected if blank)
   ssl_cert_file: ""            # optional CA bundle path (auto-detects benchmarks/results/raw/ca-bundle.pem if present)
 
-swarm:                         # autonomous multi-book paper-trading kernel on MegaBull (`niveshak swarm`)
+kernel:                        # autonomous multi-book Trading Kernel on MegaBull (`niveshak kernel`)
   capital: 500000              # starting virtual capital per book (Rs 5,00,000); sizing uses current book NAV
   universe: nifty200           # backtested reference universe
-  reports_dir: data/swarm_reports  # isolated outside reports/ so `niveshak allocate` never picks up swarm memos
+  reports_dir: data/kernel_reports  # isolated outside reports/ so `niveshak allocate` never picks up kernel memos
   rebalance_cadence: monthly   # confirmed by multi-start-date Step 1 backtest (beat quarterly in both 2019-22 & 2023-26)
+  rules:                       # locked Phase 1 strategy snapshot; core `ratings:`/`portfolio:`/`niveshak promote` never affect kernel
+    ratings:
+      mode: momentum_v2
+      momentum_pct_min: 80
+      momentum_universe: nifty200
+      buy: 70
+      accumulate: 60
+      watchlist: 45
+      shadow_promoted: []
+    portfolio:
+      ranking_metric: momentum_12_1
+      regime_exposure: {bull: 100, neutral: 100, correction: 100, bear: 100}
+      vix_high_threshold: 22.0
+      vix_high_multiplier: 1.0
+      ltcg_hysteresis_days: 0
+      ltcg_buffer_pct_min: 60
+      audit_buys: false
+      exclude_human_review: false
+      max_trades_per_day: 0
+    gates:
+      max_pledge_pct: 20
+      max_debt_to_equity: 1.5
+      min_interest_cover: 2
+      min_avg_traded_value_cr: 5
+      min_reward_risk: 2.0
+      max_forensic_severe: 2
+      min_circuit_band_pct: 5
+      ipo_lockin_cliff_days: 21
+    forensic:
+      min_ocf_to_pat_latest: 0.5
+      severe_ocf_to_pat_latest: 0.3
+      max_net_debt_rise_pct: 20
+      min_net_debt_rise_cr: 500
+      max_wc_days_rise_3y: 30
+      max_other_income_pct_pbt: 30
+      max_contingent_pct_networth: 50
+    risk:
+      risk_per_position_pct: 1.0
+      max_position_pct: 10
+      max_sector_pct: 25
+      max_stop_pct: 25
+      min_stop_pct: 6
+    weights:
+      fundamental: 0.40
+      technical: 0.35
+      macro_news: 0.25
   trim_above_cap: true         # confirmed by Step 1 backtest (only optional rule that helped in both periods)
   max_positions: 12
   min_position_pct: 3.0

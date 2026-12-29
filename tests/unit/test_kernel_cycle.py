@@ -1,4 +1,4 @@
-"""Unit tests for RiskGuard, Sentinel, Reviewer, Strategy, Data Gate, Scorecard, and end-to-end Swarm cycle."""
+"""Unit tests for RiskGuard, Sentinel, Reviewer, Strategy, Data Gate, Scorecard, and end-to-end Kernel cycle."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ from niveshak.agents.llm import LLMUnavailable
 from niveshak.analytics.portfolio import allocate
 from niveshak.broker import SimBroker
 from niveshak.data.cache import Store
-from niveshak.models import DataEnvelope, Facts, Gate, InvestmentMemo, NewsItem, Rating
-from niveshak.swarm.cycle import (
+from niveshak.kernel.cycle import (
     PRIMARY_BOOK,
     SHADOW_BOOK,
     check_eod_data_gate,
@@ -23,13 +22,14 @@ from niveshak.swarm.cycle import (
     run_decide,
     run_execute,
 )
-from niveshak.swarm.reviewer import ReviewVerdict, _ReviewerLLMOut, review_buy
-from niveshak.swarm.risk import OrderProposal, RiskGuard
-from niveshak.swarm.scorecard import build_scorecard, compute_book_nav, paired_reviewer_attribution
-from niveshak.swarm.sentinel import Sentinel
-from niveshak.swarm.store import BookStore
-from niveshak.swarm.strategy import StrategyContext, SwarmMomentumStrategy
-from niveshak.swarm.trader import IST
+from niveshak.kernel.reviewer import ReviewVerdict, _ReviewerLLMOut, review_buy
+from niveshak.kernel.risk import OrderProposal, RiskGuard
+from niveshak.kernel.scorecard import build_scorecard, compute_book_nav, paired_reviewer_attribution
+from niveshak.kernel.sentinel import Sentinel
+from niveshak.kernel.store import BookStore
+from niveshak.kernel.strategy import KernelMomentumStrategy, StrategyContext
+from niveshak.kernel.trader import IST
+from niveshak.models import DataEnvelope, Facts, Gate, InvestmentMemo, NewsItem, Rating
 
 
 def _memo(
@@ -201,12 +201,12 @@ def test_reviewer_grounding_delay_fallback_and_paired_veto_replacement(tmp_path:
 
     # 1. Ungrounded VETO (empty evidence_ids) must downgrade to DELAY
     ungrounded = _ReviewerLLMOut(verdict="VETO", reason="feels pricey", evidence_ids=[])
-    with patch("niveshak.swarm.reviewer.complete_json", return_value=ungrounded):
+    with patch("niveshak.kernel.reviewer.complete_json", return_value=ungrounded):
         v = review_buy(m_veto, proposed_qty=50, proposed_pct=10.0, open_lots=[], book_nav=500_000.0, llm_cfg={"deep_model": "m"})
     assert v.verdict == "DELAY"
 
     # 2. LLM unavailable degrades safely to DELAY
-    with patch("niveshak.swarm.reviewer.complete_json", side_effect=LLMUnavailable("down")):
+    with patch("niveshak.kernel.reviewer.complete_json", side_effect=LLMUnavailable("down")):
         v2 = review_buy(m_veto, proposed_qty=50, proposed_pct=10.0, open_lots=[], book_nav=500_000.0, llm_cfg={"deep_model": "m"})
     assert v2.verdict == "DELAY"
 
@@ -216,7 +216,7 @@ def test_reviewer_grounding_delay_fallback_and_paired_veto_replacement(tmp_path:
             return ReviewVerdict(verdict="VETO", reason="auditor resigned", evidence_ids=["F.1"], llm_used=True)
         return ReviewVerdict(verdict="APPROVE", reason="clean", evidence_ids=["MEMO"], llm_used=True)
 
-    strat = SwarmMomentumStrategy()
+    strat = KernelMomentumStrategy()
     out = strat.propose(StrategyContext(
         book_id="b1",
         as_of=date(2026, 12, 28),
@@ -225,7 +225,7 @@ def test_reviewer_grounding_delay_fallback_and_paired_veto_replacement(tmp_path:
         rebalance_due=True,
         portfolio_cfg={"max_positions": 2, "max_position_pct": 10.0, "min_position_pct": 3.0, "max_sector_pct": 25.0},
         tax_cfg={},
-        swarm_cfg={"trim_above_cap": True, "max_replacement_rounds": 3},
+        kernel_cfg={"trim_above_cap": True, "max_replacement_rounds": 3},
         llm_cfg={},
         book_store=bs,
         reviewer_fn=fake_rev,
@@ -434,7 +434,7 @@ def test_end_to_end_decide_and_execute_diverges_swarm_and_rules_shadow(tmp_path:
             return ReviewVerdict(verdict="VETO", reason="theme crowding", evidence_ids=["BOOK"], llm_used=True)
         return ReviewVerdict(verdict="APPROVE", reason="ok", evidence_ids=["MEMO"], llm_used=True)
 
-    with patch("niveshak.swarm.cycle.run_universe_scan", side_effect=fake_scan):
+    with patch("niveshak.kernel.cycle.run_universe_scan", side_effect=fake_scan):
         d_res = run_decide(
             ds=StubDS(), broker=sim_primary, settings=settings,
             now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
@@ -482,39 +482,39 @@ def test_delay_expires_after_two_sessions_and_pipeline_isolation(tmp_path: Path)
     assert bs.active_delayed_symbols("b1", max_delays=2) == []
 
     # Pipeline with reports_dir outside reports/ and persist_shared_state=False must NOT touch Ledger or CompanyMemory
-    swarm_rep = tmp_path / "data" / "swarm_reports"
+    kernel_rep = tmp_path / "data" / "kernel_reports"
     pipe = Pipeline(
         service=type("S", (), {"store": st})(),
         checkpoint=False,
-        reports_dir=swarm_rep,
+        reports_dir=kernel_rep,
         persist_shared_state=False,
     )
     m = _memo("TCS")
     rid = "test-iso"
     pipe._runtime[rid] = {"data": {}}
     out = pipe.render({"run_id": rid, "memo": m})
-    assert str(swarm_rep) in out["paths"]["json"]
+    assert str(kernel_rep) in out["paths"]["json"]
     assert Path(out["paths"]["json"]).exists()
     assert Ledger(st).rows() == []
     assert CompanyMemory(st).last("TCS", date(2027, 1, 1)) is None
 
 
-def test_swarm_plists_web_dashboard_csrf_and_cli_json(tmp_path: Path, monkeypatch):
+def test_kernel_plists_web_dashboard_csrf_and_cli_json(tmp_path: Path, monkeypatch):
     from fastapi.testclient import TestClient
     from typer.testing import CliRunner
 
     from niveshak.cli import app as cli_app
-    from niveshak.watch.schedule import build_swarm_decide_plist, build_swarm_execute_plist
+    from niveshak.watch.schedule import build_kernel_decide_plist, build_kernel_execute_plist
     from niveshak.web.app import app as web_app
 
-    dp = build_swarm_decide_plist(hour=20, minute=0, repo_root=tmp_path)
-    ep = build_swarm_execute_plist(times=[(9, 30), (11, 0), (14, 0)], repo_root=tmp_path)
-    assert dp["Label"] == "com.niveshak.swarm.decide"
+    dp = build_kernel_decide_plist(hour=20, minute=0, repo_root=tmp_path)
+    ep = build_kernel_execute_plist(times=[(9, 30), (11, 0), (14, 0)], repo_root=tmp_path)
+    assert dp["Label"] == "com.niveshak.kernel.decide"
     assert len(dp["StartCalendarInterval"]) == 5
-    assert ep["Label"] == "com.niveshak.swarm.execute"
+    assert ep["Label"] == "com.niveshak.kernel.execute"
     assert len(ep["StartCalendarInterval"]) == 15
 
-    # Isolated SQLite DB for both Web /swarm and CLI checks (never touches live data/niveshak.db)
+    # Isolated SQLite DB for both Web /kernel and CLI checks (never touches live data/niveshak.db)
     db_path = tmp_path / "cli_test.db"
     st = Store(f"sqlite:///{db_path}")
     bs = BookStore(st)
@@ -529,37 +529,39 @@ def test_swarm_plists_web_dashboard_csrf_and_cli_json(tmp_path: Path, monkeypatc
     )
     monkeypatch.setattr("niveshak.data.service.get_service", lambda: type("S", (), {"store": st})())
 
-    # Web /swarm page + CSRF-protected POST /swarm/halt (and NO /swarm/resume endpoint)
+    # Web /kernel page + legacy /swarm redirect + CSRF-protected POST /kernel/halt (and NO /kernel/resume endpoint)
     client = TestClient(web_app)
-    r_get = client.get("/swarm")
+    r_get = client.get("/kernel")
     assert r_get.status_code == 200
-    assert "Niveshak Swarm" in r_get.text
+    assert "Niveshak Trading Kernel" in r_get.text
     assert "candidate" in r_get.text and "CAND_Y" in r_get.text
-    r_bad = client.post("/swarm/halt", headers={"origin": "https://evil.example.com"})
+    assert client.get("/swarm", follow_redirects=False).status_code == 307
+    r_bad = client.post("/kernel/halt", headers={"origin": "https://evil.example.com"})
     assert r_bad.status_code == 403
-    assert client.post("/swarm/resume").status_code == 404
+    assert client.post("/kernel/resume").status_code == 404
 
-    # CLI read-only --json check on isolated SQLite DB
+    # CLI read-only --json check on isolated SQLite DB (`kernel` primary + hidden `swarm` alias)
     runner = CliRunner()
-    res = runner.invoke(cli_app, ["swarm", "status", "--json"])
+    res = runner.invoke(cli_app, ["kernel", "status", "--json"])
     assert res.exit_code == 0, res.output
     assert '"tier1_operational"' in res.output
     assert '"tier2_strategy"' in res.output
     assert '"shadow_counts"' in res.output
+    assert runner.invoke(cli_app, ["swarm", "status", "--json"]).exit_code == 0
 
-    res_dec_all = runner.invoke(cli_app, ["swarm", "decisions", "--json"])
+    res_dec_all = runner.invoke(cli_app, ["kernel", "decisions", "--json"])
     assert res_dec_all.exit_code == 0 and "CAND_Y" in res_dec_all.output and "SEL_X" in res_dec_all.output
-    res_dec_sel = runner.invoke(cli_app, ["swarm", "decisions", "--selected-only", "--json"])
+    res_dec_sel = runner.invoke(cli_app, ["kernel", "decisions", "--selected-only", "--json"])
     assert res_dec_sel.exit_code == 0 and "SEL_X" in res_dec_sel.output and "CAND_Y" not in res_dec_sel.output
 
-    res_halt = runner.invoke(cli_app, ["swarm", "halt", "--json", "--reason", "unit-test"])
+    res_halt = runner.invoke(cli_app, ["kernel", "halt", "--json", "--reason", "unit-test"])
     assert res_halt.exit_code == 0
     assert bs.get_book(PRIMARY_BOOK)["status"] == "halted"
 
 
 def test_regression_corp_actions_delay_loop_halted_rebal_missing_key_sentinel_slot_and_veto_prices(tmp_path: Path, monkeypatch):
-    from niveshak.swarm.cycle import _rebalance_period_key
-    from niveshak.swarm.scorecard import load_scorecard_prices
+    from niveshak.kernel.cycle import _rebalance_period_key
+    from niveshak.kernel.scorecard import load_scorecard_prices
 
     # 1. Quarterly cadence key respected
     assert _rebalance_period_key(date(2026, 12, 28), "monthly") == "2026-12"
@@ -573,7 +575,7 @@ def test_regression_corp_actions_delay_loop_halted_rebal_missing_key_sentinel_sl
         PRIMARY_BOOK, as_of=date(2026, 12, 28), symbol="FADE", action_proposed="BUY",
         verdict="DELAY", reason="pending", evidence_ids=["MEMO"], decision_price=500.0, delay_count=1,
     )
-    strat = SwarmMomentumStrategy()
+    strat = KernelMomentumStrategy()
     out_nr = strat.propose(StrategyContext(
         book_id=PRIMARY_BOOK, as_of=date(2026, 12, 29),
         memos=[_memo("FADE", rating=Rating.WATCHLIST, price=480.0, mom_pct=60.0)],
@@ -678,7 +680,7 @@ def test_regression_corp_actions_delay_loop_halted_rebal_missing_key_sentinel_sl
         },
         "portfolio": {"max_positions": 12}, "ratings": {"momentum_pct_min": 80}, "tax": {}, "llm": {}, "watch": {"channels": {}},
     }
-    with patch("niveshak.swarm.cycle.run_universe_scan", return_value=([(_memo("FRESH"), None)], [])):
+    with patch("niveshak.kernel.cycle.run_universe_scan", return_value=([(_memo("FRESH"), None)], [])):
         r_h = run_decide(
             ds=StrictDS(), broker=sim_h, settings=settings_h,
             now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
@@ -691,7 +693,7 @@ def test_regression_corp_actions_delay_loop_halted_rebal_missing_key_sentinel_sl
 
     # 7. Missing MEGABULL_API_KEY in run_decide & run_execute returns auth_expired=True instead of crashing
     monkeypatch.delenv("MEGABULL_API_KEY", raising=False)
-    monkeypatch.setattr("niveshak.swarm.cycle._init_env", lambda: None)
+    monkeypatch.setattr("niveshak.kernel.cycle._init_env", lambda: None)
     r_no_key_d = run_decide(
         ds=StrictDS(), broker=None, settings=settings_h,
         now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
@@ -761,7 +763,7 @@ def test_review_all_buys_shadow_attribution_delay_isolation_and_migration(tmp_pa
             return ReviewVerdict(verdict="DELAY", reason="binary event", evidence_ids=["F.1"], llm_used=True)
         return ReviewVerdict(verdict="APPROVE", reason="clean", evidence_ids=["MEMO"], llm_used=True)
 
-    strat = SwarmMomentumStrategy()
+    strat = KernelMomentumStrategy()
     # max_positions=2 with HELD1 taking 1 slot -> propose() only reviews selected SEL1;
     # review_unallocated_candidates() then judges the 3 remaining unheld BUYs post-commit!
     ctx_base = StrategyContext(
@@ -859,20 +861,20 @@ def test_review_all_buys_shadow_attribution_delay_isolation_and_migration(tmp_pa
     assert after_decs["ANCIENT"]["veto_exec_ltp"] is None  # stale >7d row untouched
 
 
-def test_swarm_telegram_alerts_on_llm_broker_lock_blocked_window_and_unhandled_failures(tmp_path: Path, monkeypatch):
+def test_kernel_telegram_alerts_on_llm_broker_lock_blocked_window_and_unhandled_failures(tmp_path: Path, monkeypatch):
     import pytest
 
     from niveshak.broker import BrokerError
-    from niveshak.swarm import cycle as cycle_mod
-    from niveshak.swarm.store import SwarmLockError, swarm_lock
+    from niveshak.kernel import cycle as cycle_mod
+    from niveshak.kernel.store import KernelLockError, kernel_lock
 
     notified: list[tuple[str, str]] = []
     digests: list[tuple[str, str]] = []
     monkeypatch.setattr(cycle_mod, "notify_failure", lambda src, err, **_kw: notified.append((src, err)) or {})
-    monkeypatch.setattr(cycle_mod, "_dispatch_swarm_digest", lambda t, body, _s: digests.append((t, body)) or {})
+    monkeypatch.setattr(cycle_mod, "_dispatch_kernel_digest", lambda t, body, _s: digests.append((t, body)) or {})
 
     base_settings = {
-        "swarm": {
+        "kernel": {
             "capital": 500_000.0, "universe": "nifty200", "max_positions": 2,
             "max_position_pct": 10.0, "min_position_pct": 3.0, "reports_dir": str(tmp_path / "sr"),
         },
@@ -889,24 +891,24 @@ def test_swarm_telegram_alerts_on_llm_broker_lock_blocked_window_and_unhandled_f
         dry_run=False, notify=True, lock_path=tmp_path / "l1",
     )
     assert res_blk["skipped"] is True
-    assert any(src == "swarm decide" and "blocked window" in err for src, err in notified)
+    assert any(src == "kernel decide" and "blocked window" in err for src, err in notified)
 
-    # 2. SwarmLockError on decide & execute notifies Telegram before raising
+    # 2. KernelLockError on decide & execute notifies Telegram before raising
     notified.clear()
     held_lk = tmp_path / "held.lock"
-    with swarm_lock(held_lk):
-        with pytest.raises(SwarmLockError):
+    with kernel_lock(held_lk):
+        with pytest.raises(KernelLockError):
             run_decide(
                 settings=base_settings, now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
                 dry_run=False, notify=True, lock_path=held_lk,
             )
-        with pytest.raises(SwarmLockError):
+        with pytest.raises(KernelLockError):
             run_execute(
                 settings=base_settings, now_ist=datetime(2026, 12, 29, 9, 35, tzinfo=IST),
                 dry_run=False, notify=True, lock_path=held_lk,
             )
-    assert any(src == "swarm decide" and "swarm.lock" in err for src, err in notified)
-    assert any(src == "swarm execute" and "swarm.lock" in err for src, err in notified)
+    assert any(src == "kernel decide" and "kernel.lock" in err for src, err in notified)
+    assert any(src == "kernel execute" and "kernel.lock" in err for src, err in notified)
 
     # 3. Non-401 BrokerError (e.g. MegaBull 503) & unhandled RuntimeError notify Telegram
     notified.clear()
@@ -930,7 +932,7 @@ def test_swarm_telegram_alerts_on_llm_broker_lock_blocked_window_and_unhandled_f
         dry_run=False, notify=True, lock_path=tmp_path / "l2",
     )
     assert r_503["ok"] is False
-    assert any(src == "swarm decide" and "503" in err for src, err in notified)
+    assert any(src == "kernel decide" and "503" in err for src, err in notified)
 
     notified.clear()
     with pytest.raises(RuntimeError, match="corrupt universe csv"):
@@ -939,7 +941,7 @@ def test_swarm_telegram_alerts_on_llm_broker_lock_blocked_window_and_unhandled_f
             now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
             dry_run=False, notify=True, lock_path=tmp_path / "l3",
         )
-    assert any(src == "swarm decide" and "corrupt universe csv" in err for src, err in notified)
+    assert any(src == "kernel decide" and "corrupt universe csv" in err for src, err in notified)
 
     # 4. Invalid LLM access (llm_ready=False + Reviewer unavailable) surfaces CRITICAL alert into digest!
     digests.clear()
@@ -970,7 +972,7 @@ def test_swarm_telegram_alerts_on_llm_broker_lock_blocked_window_and_unhandled_f
         def announcements(self, _sym):
             return DataEnvelope(dataset="announcements", data=[])
 
-    with patch("niveshak.swarm.cycle.run_universe_scan", return_value=([(m_a, None)], [])):
+    with patch("niveshak.kernel.cycle.run_universe_scan", return_value=([(m_a, None)], [])):
         r_llm = run_decide(
             ds=OkDS(), broker=SimBroker(initial_cash=500_000.0, price_fn={"A": 1000.0}.get),
             settings=base_settings, now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
@@ -1004,8 +1006,8 @@ def test_audit_fixes_sibling_lots_post_commit_shadow_horizon_attribution_401_sha
     tmp_path: Path, monkeypatch
 ):
     from niveshak.broker import AuthExpiredError, InstrumentNotFoundError
-    from niveshak.swarm import cycle as cycle_mod
-    from niveshak.swarm.scorecard import load_scorecard_prices
+    from niveshak.kernel import cycle as cycle_mod
+    from niveshak.kernel.scorecard import load_scorecard_prices
 
     # 1. Reviewer sees cumulative sibling buys approved earlier in the same rebalance (fixes 0-positions blindness!)
     st = Store(f"sqlite:///{tmp_path / 'sib.db'}")
@@ -1029,7 +1031,7 @@ def test_audit_fixes_sibling_lots_post_commit_shadow_horizon_attribution_401_sha
         seen_pos_counts.append((memo.symbol, len({lt["symbol"] for lt in open_lots})))
         return ReviewVerdict(verdict="APPROVE", reason="ok", evidence_ids=["MEMO"], llm_used=True)
 
-    strat = SwarmMomentumStrategy()
+    strat = KernelMomentumStrategy()
     out_sib = strat.propose(StrategyContext(
         book_id=PRIMARY_BOOK, as_of=date(2026, 12, 28), memos=memos_sib,
         current_prices={m.symbol: m.price for m in memos_sib}, rebalance_due=True,
@@ -1089,7 +1091,7 @@ def test_audit_fixes_sibling_lots_post_commit_shadow_horizon_attribution_401_sha
         seen_dry.append(memo.symbol)
         return ReviewVerdict(verdict="APPROVE", reason="ok", evidence_ids=["MEMO"], llm_used=True)
 
-    with patch("niveshak.swarm.cycle.run_universe_scan", return_value=([(m, None) for m in memos_d.values()], [])):
+    with patch("niveshak.kernel.cycle.run_universe_scan", return_value=([(m, None) for m in memos_d.values()], [])):
         r_dry = run_decide(
             ds=DecDS(), broker=SimBroker(initial_cash=500_000.0, price_fn=lambda _s: 1000.0),
             settings=cfg_d, now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
@@ -1104,7 +1106,7 @@ def test_audit_fixes_sibling_lots_post_commit_shadow_horizon_attribution_401_sha
             raise RuntimeError("copilot rate limit on shadow #2")
         return ReviewVerdict(verdict="APPROVE", reason="ok", evidence_ids=["MEMO"], llm_used=True)
 
-    with patch("niveshak.swarm.cycle.run_universe_scan", return_value=([(m, None) for m in memos_d.values()], [])):
+    with patch("niveshak.kernel.cycle.run_universe_scan", return_value=([(m, None) for m in memos_d.values()], [])):
         r_live = run_decide(
             ds=DecDS(), broker=SimBroker(initial_cash=500_000.0, price_fn=lambda _s: 1000.0),
             settings=cfg_d, now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
@@ -1221,6 +1223,395 @@ def test_audit_fixes_sibling_lots_post_commit_shadow_horizon_attribution_401_sha
             dry_run=False, notify=False, lock_path=tmp_path / f"lunm_{h}",
         )
     assert resolve_calls.count("NO_TOKEN") == 1  # tried once at 09:35, skipped at 11:35!
+
+
+def test_kernel_cli_logs_broker_error_and_quiet_execute_flushes_spooled_alerts(tmp_path: Path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from niveshak.broker import BrokerError
+    from niveshak.cli import app as cli_app
+    from niveshak.kernel import cycle as cycle_mod
+    from niveshak.watch import notify as notify_mod
+
+    outbox = tmp_path / "failed_alerts.jsonl"
+    monkeypatch.setenv("NIVESHAK_FAILED_ALERTS_PATH", str(outbox))
+    tg_online = {"ok": False}
+    tg_sent: list[str] = []
+
+    def fake_tg(msg, **_kw):
+        if not tg_online["ok"]:
+            return False, "ConnectError: [Errno 8] offline"
+        tg_sent.append(msg)
+        return True, "sent"
+
+    monkeypatch.setattr(notify_mod, "_send_telegram", fake_tg)
+    monkeypatch.setattr(notify_mod, "_send_macos", lambda _t, _b: (True, "sent (macos)"))
+
+    # 1. Simulate offline 11:00 IST BrokerError via CLI `niveshak swarm execute` -> must print failure details (never silent!).
+    class OfflineBroker(SimBroker):
+        def account(self):
+            raise BrokerError("ConnectError: [Errno 8] offline")
+
+    st = Store(f"sqlite:///{tmp_path / 'cli_off.db'}")
+
+    class _MiniDS:
+        store = st
+
+        def prices(self, _s):
+            return DataEnvelope(dataset="prices", data=_price_df([1000.0], end_date=date(2026, 12, 29)))
+
+    cfg = {"swarm": {"capital": 500_000.0}, "tax": {}, "watch": {"channels": {"telegram": True, "webex": False}}}
+    real_run_execute = run_execute
+    monkeypatch.setattr(
+        cycle_mod,
+        "run_execute",
+        lambda dry_run=False, notify=True: real_run_execute(
+            ds=_MiniDS(), broker=OfflineBroker(initial_cash=500_000.0), settings=cfg,
+            now_ist=datetime(2026, 12, 29, 11, 0, tzinfo=IST),
+            dry_run=dry_run, notify=notify, lock_path=tmp_path / "l_off",
+        ),
+    )
+    runner = CliRunner()
+    res_cli = runner.invoke(cli_app, ["kernel", "execute"])
+    assert res_cli.exit_code == 1
+    assert "Kernel Execute FAILED" in res_cli.output
+    assert "ConnectError: [Errno 8] offline" in res_cli.output
+    assert "notify:telegram" in res_cli.output and "notify:outbox" in res_cli.output
+    assert outbox.exists()
+
+    # 2. Next quiet online tick (14:00 IST, 0 pending orders) auto-flushes the spooled 11:00 failure alert to Telegram!
+    tg_online["ok"] = True
+    r_1400 = real_run_execute(
+        ds=_MiniDS(), broker=SimBroker(initial_cash=500_000.0, price_fn=lambda _s: 1000.0), settings=cfg,
+        now_ist=datetime(2026, 12, 29, 14, 0, tzinfo=IST),
+        dry_run=False, notify=True, lock_path=tmp_path / "l_on",
+    )
+    assert r_1400["ok"] is True
+    assert r_1400["flushed_alerts"] == 1
+    assert not outbox.exists()
+    assert len(tg_sent) == 1 and "Delayed Failure Alert" in tg_sent[0] and "ConnectError" in tg_sent[0]
+
+
+def test_sentinel_receives_held_memos_trails_stops_upward_enforces_avoid_and_respects_dry_run_and_stale(tmp_path: Path):
+    st = Store(f"sqlite:///{tmp_path / 'sent_fix.db'}")
+    bs = BookStore(st)
+    bs.ensure_book(PRIMARY_BOOK, kind="megabull", initial_capital=500_000.0)
+    bs.ensure_book(SHADOW_BOOK, kind="sim", initial_capital=500_000.0)
+    # Mark monthly rebalance already completed so this runs as a midweek NON-rebalance session!
+    bs.set_state("last_rebalance_period", "2026-12", scope=PRIMARY_BOOK)
+    bs.set_state("last_rebalance_period", "2026-12", scope=SHADOW_BOOK)
+
+    lots_seed = [
+        ("RISE", 10, 900.0, 850.0),
+        ("STALE_H", 10, 900.0, 850.0),
+        ("FALLBACK", 10, 900.0, 400.0),
+        ("GOV_AVOID", 10, 900.0, 850.0),
+    ]
+    for bid in (PRIMARY_BOOK, SHADOW_BOOK):
+        for sym, q, px, sp in lots_seed:
+            bs.record_buy_fill(
+                bid, symbol=sym, industry="IT", qty=q,
+                fill_price=px, fill_date=date(2026, 12, 1), stop_price=sp, brokerage_rs=0.0,
+            )
+
+    session_state = {
+        "day": date(2026, 12, 30),
+        "fetch": datetime(2026, 12, 30, 18, 30, tzinfo=IST).astimezone(UTC),
+    }
+    stale_fetch = datetime(2026, 12, 30, 10, 15, tzinfo=IST).astimezone(UTC)
+    uni = ["RISE", "STALE_H", "FALLBACK", "GOV_AVOID", "NEW1"]
+
+    class SentDS:
+        store = st
+
+        def index_members(self, _u):
+            return uni
+
+        def bhavcopy(self, refresh: bool = False):
+            d = session_state["day"]
+            df_bc = pd.DataFrame(
+                {"date": [d] * 4, "close": [1000.0] * 4}, index=["RISE", "FALLBACK", "GOV_AVOID", "NEW1"]
+            )
+            return DataEnvelope(dataset="bhavcopy", data=df_bc)
+
+        def index_prices(self, _t, refresh: bool = False):
+            return DataEnvelope(
+                dataset="prices", data=_price_df([20_000.0] * 5, end_date=session_state["day"]),
+                fetched_at=session_state["fetch"],
+            )
+
+        def prices(self, sym, refresh=False):
+            if sym == "STALE_H":
+                return DataEnvelope(
+                    dataset="prices", data=_price_df([900.0] * 65, end_date=date(2026, 12, 29)),
+                    fetched_at=stale_fetch, stale=True,
+                )
+            return DataEnvelope(
+                dataset="prices", data=_price_df([500.0] * 240 + [1000.0] * 20, end_date=session_state["day"]),
+                fetched_at=session_state["fetch"],
+            )
+
+        def corporate_actions(self, _sym):
+            return DataEnvelope(dataset="corp_actions", data=[])
+
+        def announcements(self, _sym):
+            return DataEnvelope(dataset="announcements", data=[])
+
+    memos_map = {
+        "RISE": _memo("RISE", rating=Rating.BUY, price=1000.0, stop=940.0),
+        "STALE_H": _memo("STALE_H", rating=Rating.BUY, price=1000.0, stop=940.0),
+        "GOV_AVOID": _memo("GOV_AVOID", rating=Rating.AVOID, price=1000.0, stop=850.0),
+        "NEW1": _memo("NEW1", rating=Rating.BUY, price=1000.0, stop=920.0),
+    }
+    scan_calls: list[list[str]] = []
+
+    def fake_scan(syms, **_kw):
+        scan_calls.append(list(syms))
+        rows = [(memos_map[s], None) for s in syms if s in memos_map]
+        fails = [f"{s}: screener 503" for s in syms if s == "FALLBACK"]
+        return rows, fails
+
+    sim_brk = SimBroker(
+        initial_cash=464_000.0,
+        existing_holdings={s: (q, px) for s, q, px, _ in lots_seed},
+        price_fn=lambda _s: 1000.0,
+    )
+    cfg = {
+        "swarm": {"capital": 500_000.0, "universe": "nifty200", "data_gate_min_pct": 60.0, "reports_dir": str(tmp_path / "sr")},
+        "watch": {"channels": {}},
+    }
+
+    # 1. dry_run=True previews GOV_AVOID exit without mutating stop_price or queuing intents in DB!
+    with patch("niveshak.kernel.cycle.run_universe_scan", side_effect=fake_scan):
+        r_dry = run_decide(
+            ds=SentDS(), broker=sim_brk, settings=cfg,
+            now_ist=datetime(2026, 12, 30, 20, 0, tzinfo=IST),
+            dry_run=True, notify=False, use_llm=False, lock_path=tmp_path / "l_dry",
+        )
+    assert r_dry["ok"] is True
+    assert any(p["symbol"] == "GOV_AVOID" and p["side"] == "SELL" for p in r_dry["primary_approved"])
+    assert {lt["symbol"]: lt["stop_price"] for lt in bs.open_lots(PRIMARY_BOOK)}["RISE"] == 850.0
+    assert bs.list_intents(PRIMARY_BOOK, statuses=["PLANNED"]) == []
+
+    # 2. Live non-rebalance run trails RISE (940.0) & FALLBACK (>400.0 via price-only fallback), skips STALE_H,
+    #    and queues GOV_AVOID exit on BOTH primary & shadow books!
+    scan_calls.clear()
+    with patch("niveshak.kernel.cycle.run_universe_scan", side_effect=fake_scan):
+        r_live = run_decide(
+            ds=SentDS(), broker=sim_brk, settings=cfg,
+            now_ist=datetime(2026, 12, 30, 20, 0, tzinfo=IST),
+            dry_run=False, notify=False, use_llm=False, lock_path=tmp_path / "l_live",
+        )
+    assert r_live["ok"] is True
+    assert len(scan_calls) == 1 and set(scan_calls[0]) == {"RISE", "STALE_H", "FALLBACK", "GOV_AVOID"}
+    p_stops = {lt["symbol"]: lt["stop_price"] for lt in bs.open_lots(PRIMARY_BOOK)}
+    s_stops = {lt["symbol"]: lt["stop_price"] for lt in bs.open_lots(SHADOW_BOOK)}
+    assert p_stops["RISE"] == 940.0 and s_stops["RISE"] == 940.0
+    assert p_stops["FALLBACK"] > 400.0 and s_stops["FALLBACK"] > 400.0
+    assert p_stops["STALE_H"] == 850.0  # stale bar never trailed stop!
+    assert [i["symbol"] for i in bs.list_intents(PRIMARY_BOOK, statuses=["PLANNED"])] == ["GOV_AVOID"]
+    assert [i["symbol"] for i in bs.list_intents(SHADOW_BOOK, statuses=["PLANNED"])] == ["GOV_AVOID"]
+    assert "Sentinel trailing stops raised:" in r_live["digest"]
+
+    # 3. Rebalance day (2027-01): held_all scanned BEFORE Sentinel and NOT re-scanned in Scout pass!
+    session_state["day"] = date(2027, 1, 1)
+    session_state["fetch"] = datetime(2027, 1, 1, 18, 30, tzinfo=IST).astimezone(UTC)
+    scan_calls.clear()
+    with patch("niveshak.kernel.cycle.run_universe_scan", side_effect=fake_scan):
+        run_decide(
+            ds=SentDS(), broker=sim_brk, settings=cfg,
+            now_ist=datetime(2027, 1, 1, 20, 0, tzinfo=IST),
+            dry_run=False, notify=False, use_llm=False, lock_path=tmp_path / "l_reb",
+        )
+    assert len(scan_calls) == 2
+    assert set(scan_calls[0]) == {"RISE", "STALE_H", "FALLBACK", "GOV_AVOID"}
+    assert scan_calls[1] == ["NEW1"]  # held symbols were NOT scanned twice!
+
+
+def test_kernel_isolation_from_core_promotions_personal_settings_and_shared_learning_state(tmp_path: Path):
+    from niveshak.agents.graph import Pipeline
+    from niveshak.config import get_settings
+    from niveshak.kernel.cycle import isolate_kernel_settings
+    from niveshak.learning.reflector import LessonStore
+    from niveshak.ledger import Ledger
+    from niveshak.research.memory import CompanyMemory
+    from niveshak.research.pipeline import build_context
+
+    # 1. Checked-in config/settings.yaml contains explicit locked kernel.rules matching Phase 1 baseline.
+    get_settings.cache_clear()
+    live_s = get_settings()
+    iso_live = isolate_kernel_settings(live_s)
+    assert iso_live["ratings"]["mode"] == "momentum_v2"
+    assert iso_live["ratings"]["momentum_pct_min"] == 80
+    assert iso_live["ratings"]["shadow_promoted"] == []
+    assert iso_live["portfolio"]["ranking_metric"] == "momentum_12_1"
+    assert iso_live["portfolio"]["ltcg_hysteresis_days"] == 0
+    assert iso_live["learning"]["enabled"] is False
+
+    # 2. Heavily polluted Track 1 settings (promoted challengers, personal caps, bear cash=0%) cannot affect Kernel!
+    track1_reports = tmp_path / "track1_reports"
+    kernel_reports = tmp_path / "kernel_reports"
+    polluted = {
+        "reports_dir": str(track1_reports),
+        "report_format": "long",
+        "ratings": {
+            "mode": "legacy",
+            "momentum_pct_min": 10,
+            "momentum_universe": "nifty500",
+            "shadow_promoted": ["judge_veto_v2", "regime_throttle_v2"],
+            "judge_hard_cap": True,
+            "pause_buy_in_bear": True,
+            "min_vol_adj_momentum": 99.0,
+            "min_delivery_pct": 99.0,
+            "strict_microstructure": True,
+            "buy_horizon_months": [12, 15],
+        },
+        "portfolio": {
+            "max_positions": 1,
+            "ranking_metric": "vol_adj_momentum",
+            "regime_exposure": {"bull": 0, "neutral": 0, "correction": 0, "bear": 0},
+            "ltcg_hysteresis_days": 90,
+            "exclude_human_review": True,
+        },
+        "gates": {"max_pledge_pct": 0, "min_avg_traded_value_cr": 999999},
+        "risk": {"capital": 100_000, "min_stop_pct": 20, "max_stop_pct": 25},
+        "learning": {"enabled": True},
+        "kernel": {
+            "capital": 500_000.0,
+            "universe": "nifty200",
+            "max_positions": 2,
+            "max_position_pct": 10.0,
+            "min_position_pct": 3.0,
+            "max_sector_pct": 25.0,
+            "reports_dir": str(kernel_reports),
+        },
+        "llm": {"quick_model": "q", "deep_model": "d"},
+        "watch": {"channels": {}},
+    }
+    iso = isolate_kernel_settings(polluted)
+    assert iso["ratings"]["mode"] == "momentum_v2"
+    assert iso["ratings"]["momentum_universe"] == "nifty200"
+    assert iso["ratings"]["shadow_promoted"] == []
+    assert "judge_hard_cap" not in iso["ratings"]
+    assert "pause_buy_in_bear" not in iso["ratings"]
+    assert iso["portfolio"]["max_positions"] == 2
+    assert iso["portfolio"]["ranking_metric"] == "momentum_12_1"
+    assert iso["portfolio"]["regime_exposure"]["bear"] == 100
+    assert iso["portfolio"]["ltcg_hysteresis_days"] == 0
+    assert iso["gates"]["max_pledge_pct"] == 20
+    assert iso["risk"]["min_stop_pct"] == 6
+    assert iso["learning"]["enabled"] is False
+    assert iso["reports_dir"] == str(kernel_reports)
+
+    # 3. Pipeline with persist_shared_state=False + isolated settings neither reads nor writes Track 1 state,
+    #    and passes isolated `momentum_universe` (`nifty200`, not polluted `nifty500`) to `DataService.gather`!
+    st = Store(f"sqlite:///{tmp_path / 'iso_full.db'}")
+    m_track1 = _memo("TCS", rating=Rating.BUY, price=3500.0)
+    Ledger(st).record(m_track1, None, 20_000.0)
+    CompanyMemory(st).save("TCS", date(2026, 12, 1), {
+        "rating": "WATCHLIST", "metrics": {"technical.price": 3000.0},
+        "swing_factor": "Track 1 personal swing", "thesis": [], "latest_filing_date": None,
+    })
+    LessonStore(st).save({
+        "signal_id": 1, "created_at": datetime(2026, 12, 1, tzinfo=UTC),
+        "resolved_at": date(2026, 12, 1), "symbol": "TCS", "industry": "IT",
+        "regime": "bull", "rating": "BUY", "error_class": "premature_stop",
+        "root_cause": "stop too tight", "lesson_text": "Track 1 personal lesson",
+        "check_next_time": "check stop",
+    })
+
+    class SpyDS:
+        store = st
+
+        def __init__(self):
+            self.gather_settings = None
+
+        def resolve(self, sym):
+            from niveshak.models import Instrument
+            return Instrument(symbol=sym, name="TCS Ltd", industry="IT", in_nifty500=True)
+
+        def gather(self, _inst, refresh=False, *, settings=None):
+            self.gather_settings = settings
+            day_d = date(2026, 12, 29)
+            return {
+                "prices": DataEnvelope(dataset="prices", data=_price_df([500.0] * 240 + [1000.0] * 20, end_date=day_d)),
+                "benchmark": DataEnvelope(dataset="prices", data=_price_df([20_000.0] * 260, end_date=day_d)),
+                "fundamentals": DataEnvelope(dataset="fundamentals", data=None),
+                "announcements": DataEnvelope(dataset="announcements", data=[]),
+                "news": DataEnvelope(dataset="news", data=[]),
+                "macro": DataEnvelope(dataset="macro", data={}),
+                "fii_dii": DataEnvelope(dataset="fii_dii", data=None),
+                "microstructure": DataEnvelope(dataset="microstructure", data={"corp_actions": []}),
+                "momentum_universe": DataEnvelope(
+                    dataset="momentum", data=pd.Series({"TCS": 95.0, "A": 10.0, "B": 20.0})
+                ),
+                "shareholding": DataEnvelope(dataset="shareholding", data=None),
+                "pledge": DataEnvelope(dataset="pledge", data={"promoter_pledged_pct": 0.0}),
+            }
+
+    spy_ds = SpyDS()
+    pipe = Pipeline(
+        service=spy_ds, checkpoint=False, reports_dir=kernel_reports,
+        persist_shared_state=False, settings=iso,
+    )
+    out_state = pipe.run("TCS", capital=500_000.0, llm=False, research=True, with_documents=False)
+    assert spy_ds.gather_settings is not None
+    assert spy_ds.gather_settings["ratings"]["momentum_universe"] == "nifty200"
+    memo = out_state["memo"]
+    assert memo.evidence["live"] is None and memo.evidence["previous_signal"] is None
+    assert memo.what_changed == []
+    assert not track1_reports.exists()
+    ctx = build_context(
+        out_state["instrument"], spy_ds.gather(out_state["instrument"], settings=iso),
+        memo.facts, spy_ds, iso, with_documents=False, use_shared_state=False,
+    )
+    assert ctx["prev"] is None and ctx["changes"] == [] and ctx["lessons"] == []
+
+    # 4. Full run_decide ignores polluted Track 1 ratings/portfolio even when judge_hard_cap & regime=0% are set!
+    day_eod = date(2026, 12, 28)
+    post_close = datetime(2026, 12, 28, 18, 30, tzinfo=IST).astimezone(UTC)
+    memos_iso = {
+        "A": _memo("A", price=1000.0, mom=90.0, mom_pct=99.0, ind="IT"),
+        "B": _memo("B", price=1000.0, mom=80.0, mom_pct=95.0, ind="Auto"),
+    }
+
+    class IsoDS:
+        store = Store(f"sqlite:///{tmp_path / 'iso_dec.db'}")
+
+        def index_members(self, _u):
+            return ["A", "B"]
+
+        def bhavcopy(self, refresh: bool = False):
+            df_bc = pd.DataFrame(
+                {"date": [day_eod, day_eod], "close": [1000.0, 1000.0]}, index=["A", "B"]
+            )
+            return DataEnvelope(dataset="bhavcopy", data=df_bc)
+
+        def index_prices(self, _t, refresh: bool = False):
+            return DataEnvelope(dataset="prices", data=_price_df([20_000.0] * 5, end_date=day_eod), fetched_at=post_close)
+
+        def prices(self, _s, refresh=False):
+            df_p = _price_df([500.0] * 240 + [1000.0] * 20, end_date=day_eod)
+            return DataEnvelope(dataset="prices", data=df_p, fetched_at=post_close)
+
+        def corporate_actions(self, _s):
+            return DataEnvelope(dataset="corp_actions", data=[])
+
+        def announcements(self, _s):
+            return DataEnvelope(dataset="announcements", data=[])
+
+    with patch("niveshak.kernel.cycle.run_universe_scan", return_value=([(m, None) for m in memos_iso.values()], [])):
+        r_iso = run_decide(
+            ds=IsoDS(), broker=SimBroker(initial_cash=500_000.0, price_fn=lambda _s: 1000.0),
+            settings=polluted, now_ist=datetime(2026, 12, 28, 20, 0, tzinfo=IST),
+            dry_run=False, notify=False, use_llm=False, lock_path=tmp_path / "l_iso",
+        )
+    assert r_iso["ok"] is True
+    assert {p["symbol"] for p in r_iso["primary_approved"]} == {"A", "B"}
+    assert {p["symbol"] for p in r_iso["shadow_approved"]} == {"A", "B"}
+    assert not track1_reports.exists()
+
+
 
 
 

@@ -11,8 +11,8 @@ from typing import Any
 import pandas as pd
 
 from niveshak.data.cache import safe_cache_key
+from niveshak.kernel.store import BookStore
 from niveshak.ledger import Ledger, readiness, track_record
-from niveshak.swarm.store import BookStore
 
 
 def _cached_close_series(bs: BookStore, sym: str) -> pd.Series | None:
@@ -365,13 +365,14 @@ def build_scorecard(
     primary_book_id: str = "niveshak_swarm",
     shadow_book_id: str = "rules_only",
     current_prices: dict[str, float] | None = None,
+    kernel_cfg: dict | None = None,
     swarm_cfg: dict | None = None,
     tax_cfg: dict | None = None,
     today: date | None = None,
 ) -> dict[str, Any]:
     """Build two-tier scorecard: Tier 1 (180d operational reliability) + Tier 2 (strategy/funding pass/fail checks)."""
     today = today or date.today()
-    scfg = swarm_cfg or {}
+    scfg = kernel_cfg if kernel_cfg is not None else (swarm_cfg or {})
     prices = current_prices or {}
     min_days = int(scfg.get("scorecard_min_days", 180))
     max_dd_limit = float(scfg.get("scorecard_max_dd_pct", 36.0))

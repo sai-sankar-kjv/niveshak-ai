@@ -702,6 +702,62 @@ def test_telegram_per_chunk_retry_429_5xx_base64_redact_and_scan_digest_capital(
     assert sent_texts[0].startswith("AAAA") and sent_texts[1].startswith("BBBB") and sent_texts[2].startswith("BBBB")
 
 
+def test_offline_failure_alert_spools_redacted_mac_fallback_and_flushes_when_online(tmp_path, monkeypatch, caplog):
+    import logging
+
+    outbox = tmp_path / "failed_alerts.jsonl"
+    monkeypatch.setenv("NIVESHAK_FAILED_ALERTS_PATH", str(outbox))
+    monkeypatch.setenv("MEGABULL_API_KEY", "mb_offline_secret_xyz")
+    tg_online = {"ok": False}
+    tg_sent: list[str] = []
+    macos_calls: list[tuple[str, str]] = []
+
+    def fake_tg(msg, **_kw):
+        if not tg_online["ok"]:
+            return False, "ConnectError: [Errno 8] nodename nor servname provided"
+        tg_sent.append(msg)
+        return True, "sent"
+
+    monkeypatch.setattr(notify, "_send_telegram", fake_tg)
+    monkeypatch.setattr(notify, "_send_macos", lambda title, body: macos_calls.append((title, body)) or (True, "sent (macos)"))
+
+    # 1. Offline failure -> spools redacted alert, triggers macOS banner fallback, and logs at ERROR level.
+    with caplog.at_level(logging.ERROR, logger="niveshak.watch.notify"):
+        res1 = notify.notify_failure(
+            "swarm execute",
+            "DNS failed with key mb_offline_secret_xyz",
+            watch_cfg={"channels": {"telegram": True, "webex": False}},
+        )
+    assert res1["telegram"][0] is False
+    assert res1["outbox"][0] is True
+    assert res1["macos_fallback"] == (True, "sent (macos)")
+    assert len(macos_calls) == 1 and "mb_offline_secret_xyz" not in macos_calls[0][1]
+    assert outbox.exists()
+    raw_outbox = outbox.read_text(encoding="utf-8")
+    assert "mb_offline_secret_xyz" not in raw_outbox and "DNS failed" in raw_outbox
+    assert any("TELEGRAM_FAILURE_ALERT_UNDELIVERED" in r.message for r in caplog.records)
+
+    # 2. Flushing while still offline stops on first error and leaves outbox intact.
+    st_still_off = notify.flush_failed_alerts()
+    assert st_still_off == {"sent": 0, "remaining": 1}
+    assert outbox.exists()
+
+    # 3. Unconfigured Telegram ("skipped (...)") must NOT spool a dead entry.
+    monkeypatch.setattr(notify, "_send_telegram", lambda _m, **_kw: (False, "skipped (set TELEGRAM_BOT_TOKEN)"))
+    res_skip = notify.notify_failure("swarm execute", "unconfigured test", watch_cfg={"channels": {"webex": False}})
+    assert "outbox" not in res_skip
+    assert len(outbox.read_text(encoding="utf-8").splitlines()) == 1
+
+    # 4. Once back online, flush_failed_alerts delivers the delayed alert and deletes the outbox file.
+    monkeypatch.setattr(notify, "_send_telegram", fake_tg)
+    tg_online["ok"] = True
+    st_on = notify.flush_failed_alerts()
+    assert st_on == {"sent": 1, "remaining": 0}
+    assert not outbox.exists()
+    assert len(tg_sent) == 1 and "Delayed Failure Alert" in tg_sent[0] and "DNS failed" in tg_sent[0]
+
+
+
 
 
 

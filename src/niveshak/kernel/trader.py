@@ -21,7 +21,7 @@ from niveshak.broker.base import (
     MarketClosedError,
     OrderRequest,
 )
-from niveshak.swarm.store import BookStore
+from niveshak.kernel.store import BookStore
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -86,12 +86,14 @@ class Trader:
         self,
         book_store: BookStore,
         broker: Broker,
-        swarm_cfg: dict | None = None,
+        kernel_cfg: dict | None = None,
         tax_cfg: dict | None = None,
+        *,
+        swarm_cfg: dict | None = None,
     ):
         self.bs = book_store
         self.broker = broker
-        self.cfg = swarm_cfg or {}
+        self.cfg = kernel_cfg if kernel_cfg is not None else (swarm_cfg or {})
         self.tax_cfg = tax_cfg or {}
 
     def _cost_params(self) -> dict[str, float]:

@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from niveshak.swarm.store import BookStore
+from niveshak.kernel.store import BookStore
 
 
 class OrderProposal(BaseModel):
@@ -43,11 +43,13 @@ class DrawdownCheck(BaseModel):
 
 
 class RiskGuard:
-    """Enforces hard non-LLM safety rails for any Strategy (Phase 1 swarm/rules and Phase 2 sandbox AI traders)."""
+    """Enforces hard non-LLM safety rails for any Strategy (Phase 1 kernel/rules and Phase 2 sandbox AI traders)."""
 
-    def __init__(self, book_store: BookStore, swarm_cfg: dict | None = None):
+    def __init__(
+        self, book_store: BookStore, kernel_cfg: dict | None = None, *, swarm_cfg: dict | None = None
+    ):
         self.bs = book_store
-        self.cfg = swarm_cfg or {}
+        self.cfg = kernel_cfg if kernel_cfg is not None else (swarm_cfg or {})
 
     def evaluate_drawdown(self, book_id: str, latest_dd_pct: float) -> DrawdownCheck:
         """Alert at `drawdown_alert_pct` (default 20%); optionally pause buys at `drawdown_pause_pct` (default 35%)."""
@@ -62,7 +64,7 @@ class RiskGuard:
             res.alert_triggered = True
             res.message = (
                 f"daily drawdown {latest_dd_pct:.1f}% breached -{float(pause_thr):g}% emergency limit; "
-                "new buys paused until `niveshak swarm resume` (exits continue)"
+                "new buys paused until `niveshak kernel resume` (exits continue)"
             )
             if book["status"] == "active":
                 self.bs.set_book_status(book_id, "paused_drawdown", res.message)

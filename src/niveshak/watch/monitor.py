@@ -873,5 +873,9 @@ def run_watch(
             report.delivery = {k: [ok, msg] for k, (ok, msg) in delivery.items()}
             notified_any = any(ok for ok, _ in delivery.values())
             wstore.record_alerts(today, new_alerts, notified=notified_any)
+        else:
+            from niveshak.watch.notify import flush_failed_alerts
+
+            flush_failed_alerts()
 
     return report

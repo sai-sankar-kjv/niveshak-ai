@@ -116,16 +116,17 @@ def _latest_report_map(reports: list[dict] | None = None) -> dict[str, str]:
     return mapping
 
 
-def _swarm_reports_root() -> Path:
-    from niveshak.swarm.cycle import SWARM_REPORTS_DIR
+def _kernel_reports_root() -> Path:
+    from niveshak.kernel.cycle import KERNEL_REPORTS_DIR
 
-    raw = (get_settings().get("swarm") or {}).get("reports_dir")
-    return Path(raw or SWARM_REPORTS_DIR).resolve()
+    s = get_settings()
+    raw = ((s.get("kernel") or s.get("swarm")) or {}).get("reports_dir")
+    return Path(raw or KERNEL_REPORTS_DIR).resolve()
 
 
-def _latest_swarm_report_map(limit: int = 120) -> dict[str, str]:
-    """Scan Track 2 `data/swarm_reports/` exclusively so `/swarm` never bleeds Track 1 personal `reports/`."""
-    root = _swarm_reports_root()
+def _latest_kernel_report_map(limit: int = 120) -> dict[str, str]:
+    """Scan Track 2 `data/kernel_reports/` exclusively so `/kernel` never bleeds Track 1 personal `reports/`."""
+    root = _kernel_reports_root()
     if not root.exists():
         return {}
     mapping: dict[str, str] = {}
@@ -135,7 +136,7 @@ def _latest_swarm_report_map(limit: int = 120) -> dict[str, str]:
             continue
         sym = p.stem.upper()
         if sym not in mapping:
-            mapping[sym] = f"/swarm/reports/{p.parent.name}/{sym}"
+            mapping[sym] = f"/kernel/reports/{p.parent.name}/{sym}"
             if len(mapping) >= limit:
                 break
     return mapping
@@ -346,38 +347,38 @@ def portfolio_view(request: Request):
     })
 
 
-def _swarm_page_context(halt_notice: str = "") -> dict:
+def _kernel_page_context(halt_notice: str = "") -> dict:
     from niveshak.data.service import get_service
-    from niveshak.swarm.cycle import PRIMARY_BOOK
-    from niveshak.swarm.scorecard import build_scorecard, load_scorecard_prices
-    from niveshak.swarm.store import BookStore
-    from niveshak.watch.schedule import swarm_schedule_status
+    from niveshak.kernel.cycle import PRIMARY_BOOK, isolate_kernel_settings
+    from niveshak.kernel.scorecard import build_scorecard, load_scorecard_prices
+    from niveshak.kernel.store import BookStore
+    from niveshak.watch.schedule import kernel_schedule_status
 
-    s = get_settings()
-    scfg = s.get("swarm") or {}
+    s = isolate_kernel_settings(get_settings())
+    scfg = s["kernel"]
     ds = get_service()
     bs = BookStore(ds.store)
     prices = load_scorecard_prices(
         ds, bs, cache_only=True, horizon_days=int(scfg.get("attribution_horizon_days", 90))
     )
-    sc = build_scorecard(bs, current_prices=prices, swarm_cfg=scfg, tax_cfg=s.get("tax"))
+    sc = build_scorecard(bs, current_prices=prices, kernel_cfg=scfg, tax_cfg=s["tax"])
     return {
         "scorecard": sc,
         "lots": bs.open_lots(PRIMARY_BOOK),
         "intents": list(reversed(bs.list_intents(PRIMARY_BOOK, limit=40))),
         "decisions": bs.list_decisions(PRIMARY_BOOK, limit=100),
         "nav_history": list(reversed(bs.nav_history(PRIMARY_BOOK)[-30:])),
-        "sched": swarm_schedule_status(),
+        "sched": kernel_schedule_status(),
         "last_decide_at": bs.get_state("last_decide_at"),
         "last_execute_at": bs.get_state("last_execute_at"),
         "halt_notice": halt_notice,
-        "report_links": _latest_swarm_report_map(),
+        "report_links": _latest_kernel_report_map(),
     }
 
 
-@app.get("/swarm", response_class=HTMLResponse)
-def swarm_view(request: Request, halted: str | None = None):
-    ctx = _swarm_page_context()
+@app.get("/kernel", response_class=HTMLResponse)
+def kernel_view(request: Request, halted: str | None = None):
+    ctx = _kernel_page_context()
     if halted:
         requested = [b.strip() for b in halted.split(",") if b.strip()]
         still_halted = [
@@ -386,21 +387,27 @@ def swarm_view(request: Request, halted: str | None = None):
         ]
         if still_halted:
             ctx["halt_notice"] = f"Halted book(s): {', '.join(still_halted)}"
-    return templates.TemplateResponse(request, "swarm.html", ctx)
+    return templates.TemplateResponse(request, "kernel.html", ctx)
 
 
-@app.get("/swarm/reports/{day}/{symbol}", response_class=HTMLResponse)
-def swarm_report(request: Request, day: str, symbol: str, format: str | None = None):  # noqa: A002
-    root = _swarm_reports_root()
+@app.get("/swarm", response_class=RedirectResponse)
+def swarm_legacy_redirect(halted: str | None = None):
+    qs = f"?halted={quote_plus(halted)}" if halted else ""
+    return RedirectResponse(url=f"/kernel{qs}", status_code=307)
+
+
+@app.get("/kernel/reports/{day}/{symbol}", response_class=HTMLResponse)
+def kernel_report(request: Request, day: str, symbol: str, format: str | None = None):  # noqa: A002
+    root = _kernel_reports_root()
     sym = symbol.upper()
     path = (root / day / f"{sym}.json").resolve()
     if root not in path.parents or not path.exists():
-        raise HTTPException(404, "swarm report not found")
+        raise HTTPException(404, "kernel report not found")
     memo = render.load_memo(path)
     raw_fmt = (format or render.default_report_detail()).lower()
     mode = "long" if raw_fmt == "long" else "short"
     other = "short" if mode == "long" else "long"
-    switch_url = f"/swarm/reports/{day}/{sym}?format={other}"
+    switch_url = f"/kernel/reports/{day}/{sym}?format={other}"
     return templates.TemplateResponse(request, "report.html", {
         "body": render.to_html(memo, standalone=False, pdf_url=None, detail=mode, switch_url=switch_url),
         "memo": memo,
@@ -411,11 +418,18 @@ def swarm_report(request: Request, day: str, symbol: str, format: str | None = N
     })
 
 
+@app.get("/swarm/reports/{day}/{symbol}", response_class=RedirectResponse)
+def swarm_report_legacy_redirect(day: str, symbol: str, format: str | None = None):  # noqa: A002
+    qs = f"?format={quote_plus(format)}" if format else ""
+    return RedirectResponse(url=f"/kernel/reports/{day}/{symbol}{qs}", status_code=307)
+
+
+@app.post("/kernel/halt")
 @app.post("/swarm/halt")
-def swarm_halt_web(request: Request):
+def kernel_halt_web(request: Request):
     _check_same_origin(request)
     from niveshak.data.service import get_service
-    from niveshak.swarm.store import BookStore
+    from niveshak.kernel.store import BookStore
 
     bs = BookStore(get_service().store)
     halted = []
@@ -424,6 +438,6 @@ def swarm_halt_web(request: Request):
             continue
         bs.set_book_status(b["book_id"], "halted", "halted via local web dashboard")
         halted.append(b["book_id"])
-    # Post-Redirect-Get (303) so browser Reload on /swarm never re-submits POST /swarm/halt after CLI resume.
+    # Post-Redirect-Get (303) so browser Reload on /kernel never re-submits POST /kernel/halt after CLI resume.
     qs = f"?halted={quote_plus(','.join(halted))}" if halted else ""
-    return RedirectResponse(url=f"/swarm{qs}", status_code=303)
+    return RedirectResponse(url=f"/kernel{qs}", status_code=303)

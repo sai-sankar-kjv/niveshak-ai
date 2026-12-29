@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import operator
 import re
@@ -98,8 +99,9 @@ class Pipeline:
         checkpoint: bool = True,
         reports_dir: str | Path | None = None,
         persist_shared_state: bool = True,
+        settings: dict | None = None,
     ):
-        self.s = get_settings()
+        self.s = settings if settings is not None else get_settings()
         self.ds = service or get_service()
         self.llm = self.s["llm"]
         self.reports_dir = str(reports_dir) if reports_dir is not None else self.s["reports_dir"]
@@ -134,7 +136,11 @@ class Pipeline:
         return {"instrument": self.ds.resolve(st["symbol"])}
 
     def gather(self, st: State) -> dict:
-        data = self.ds.gather(st["instrument"], refresh=st.get("refresh", False))
+        gather_fn = self.ds.gather
+        if "settings" in inspect.signature(gather_fn).parameters:
+            data = gather_fn(st["instrument"], refresh=st.get("refresh", False), settings=self.s)
+        else:
+            data = gather_fn(st["instrument"], refresh=st.get("refresh", False))
         warns = [f"{k}: {w}" for k, env in data.items() for w in env.warnings]
         if not data["prices"].ok:
             raise RuntimeError(f"no price data for {st['symbol']}: {data['prices'].warnings}")
@@ -238,7 +244,10 @@ class Pipeline:
         data = self._rt(st)["data"]
         with_docs = st.get("with_documents", True)
         try:
-            ctx = build_context(st["instrument"], data, st["facts"], self.ds, self.s, with_documents=bool(with_docs))
+            ctx = build_context(
+                st["instrument"], data, st["facts"], self.ds, self.s,
+                with_documents=bool(with_docs), use_shared_state=self.persist_shared_state,
+            )
         except Exception as e:  # noqa: BLE001 - research is an enrichment; the memo must still be produced
             log.exception("research context failed")
             self._rt(st)["rctx"] = {}
@@ -474,14 +483,19 @@ class Pipeline:
         from niveshak.ledger import Ledger, load_calibration, track_record
 
         calib = load_calibration()
-        ledger = Ledger(self.ds.store)
-        prev = ledger.previous(memo.symbol, memo.as_of)
+        live_rec = None
+        prev_sig = None
+        if self.persist_shared_state:
+            ledger = Ledger(self.ds.store)
+            prev = ledger.previous(memo.symbol, memo.as_of)
+            live_rec = track_record(ledger.rows()).get(memo.rating.value)
+            prev_sig = {"as_of": str(prev["as_of"]), "rating": prev["rating"]} if prev else None
         return {
             "backtest": (calib.get("ratings") or {}).get(memo.rating.value),
             "backtest_method": calib.get("method"),
             "backtest_period": calib.get("holdout_period"),
-            "live": track_record(ledger.rows()).get(memo.rating.value),
-            "previous_signal": {"as_of": str(prev["as_of"]), "rating": prev["rating"]} if prev else None,
+            "live": live_rec,
+            "previous_signal": prev_sig,
         }
 
     def render(self, st: State) -> dict:

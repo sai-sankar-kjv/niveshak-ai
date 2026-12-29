@@ -1105,7 +1105,7 @@ input::placeholder {
   gap: 5px;
 }
 
-/* ── Progress Rings (Swarm & Learning) ─────────────────── */
+/* ── Progress Rings (Trading Kernel & Learning) ────────── */
 .ring-card {
   display: flex;
   align-items: flex-start;
@@ -1248,7 +1248,7 @@ input::placeholder {
 
 .copy-btn:hover { color: var(--fg); border-color: var(--line-strong); }
 
-/* ── Book Cards (Swarm) ────────────────────────────────── */
+/* ── Book Cards (Trading Kernel) ───────────────────────── */
 .book-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));

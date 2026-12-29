@@ -7,9 +7,11 @@ from niveshak.watch.monitor import WatchAlert, WatchReport, WatchStore, run_watc
 from niveshak.watch.notify import (
     dispatch_markdown,
     dispatch_notifications,
+    flush_failed_alerts,
     format_report_markdown,
     format_scan_digest,
     load_dotenv,
+    notify_failure,
     send_test_notification,
 )
 
@@ -19,9 +21,11 @@ __all__ = [
     "WatchStore",
     "dispatch_markdown",
     "dispatch_notifications",
+    "flush_failed_alerts",
     "format_report_markdown",
     "format_scan_digest",
     "load_dotenv",
+    "notify_failure",
     "run_watch",
     "send_test_notification",
 ]

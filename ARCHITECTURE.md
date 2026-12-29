@@ -169,7 +169,7 @@ The three analysts run **in parallel** (LangGraph fan-out/fan-in). Each LLM call
   - average daily traded value < ₹2 Cr, which caps the rating at `WATCHLIST`
 - **Invalidation / stop.** The stop is the tighter of (a) a weekly close below the 200-DMA and (b) the last weekly swing low − 1×weekly ATR. It is capped at a 15–25% drawdown depending on volatility.
 - **Target zone.** The lower bound is the nearer of technical resistance and fair value at the 5-year median P/E × forward EPS. Forward EPS is TTM EPS × (1 + 3-year EPS CAGR, capped at 25%). The upper bound is the optimistic value, using the 75th-percentile P/E. Reward:risk must be ≥ 2, otherwise the rating is downgraded.
-- **Horizon.** Strategy-defined (in legacy memo rules, estimated from distance to target, historical EPS growth rate, and trend stage; in the swarm, open-ended until momentum/stop/governance invalidation).
+- **Horizon.** Strategy-defined (in legacy memo rules, estimated from distance to target, historical EPS growth rate, and trend stage; in the Trading Kernel, open-ended until momentum/stop/governance invalidation).
 - **Position sizing.** Risk per position is 1% of capital (configurable). Quantity = (capital × risk%) / (entry − stop). The position is capped at 10% of capital and sector exposure at 25%, both including existing holdings from `portfolio.yaml`.
 - **Tax engine (Indian listed equity, STT paid).**
   - STCG 20% for holdings of ≤ 12 months.
@@ -268,7 +268,7 @@ finance/
 | Yahoo 429 / gaps | Cache, back-off, `.BO` fallback, bhavcopy store |
 | LLM hallucinating numbers | Facts-only prompts; post-check that cited numbers exist in the facts; deterministic rating |
 | Copilot API availability / terms | LiteLLM provider swap via config; `--no-llm` mode |
-| Not licensed advice | Prominent disclaimer; zero real-money broker code or stubs exist (optional `niveshak swarm` places virtual paper orders only on `https://api.megabull.in`) |
+| Not licensed advice | Prominent disclaimer; zero real-money broker code or stubs exist (optional `niveshak kernel` places virtual paper orders only on `https://api.megabull.in`) |
 
 ## 11. Out of scope (v1) → future work
 - Backtesting harness

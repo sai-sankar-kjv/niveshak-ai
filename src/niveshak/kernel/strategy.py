@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-"""Pluggable Strategy protocol and Phase 1 momentum strategies (RulesMomentumStrategy & SwarmMomentumStrategy)."""
+"""Pluggable Strategy protocol and Phase 1 momentum strategies (RulesMomentumStrategy & KernelMomentumStrategy)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from datetime import date
 from typing import Protocol, runtime_checkable
 
 from niveshak.analytics.portfolio import AllocationRow, allocate
+from niveshak.kernel.reviewer import ReviewVerdict, review_buy
+from niveshak.kernel.risk import OrderProposal
+from niveshak.kernel.store import BookStore
 from niveshak.models import InvestmentMemo, Rating
-from niveshak.swarm.reviewer import ReviewVerdict, review_buy
-from niveshak.swarm.risk import OrderProposal
-from niveshak.swarm.store import BookStore
 
 
 @dataclass
@@ -26,25 +26,49 @@ class StrategyContext:
     rebalance_due: bool
     portfolio_cfg: dict
     tax_cfg: dict
-    swarm_cfg: dict
     llm_cfg: dict
     book_store: BookStore
+    kernel_cfg: dict = field(default_factory=dict)
+    swarm_cfg: dict | None = None
     deep_auditor: Callable[[str, float, dict], InvestmentMemo] | None = None
     reviewer_fn: Callable[..., ReviewVerdict] | None = None
     use_llm: bool = True
     sentinel_exits: set[str] = field(default_factory=set)
 
+    def __post_init__(self) -> None:
+        if not self.kernel_cfg and self.swarm_cfg is not None:
+            self.kernel_cfg = self.swarm_cfg
+        elif self.swarm_cfg is None:
+            self.swarm_cfg = self.kernel_cfg
 
-def _swarm_allocate_cfg(portfolio_cfg: dict, swarm_cfg: dict) -> dict:
-    """Make `swarm.*` the single source of truth for caps so allocate() and RiskGuard never silently diverge."""
-    pcfg = dict(portfolio_cfg)
+
+_LOCKED_PORTFOLIO_RULES = {
+    "ranking_metric": "momentum_12_1",
+    "regime_exposure": {"bull": 100, "neutral": 100, "correction": 100, "bear": 100},
+    "vix_high_threshold": 22.0,
+    "vix_high_multiplier": 1.0,
+    "ltcg_hysteresis_days": 0,
+    "ltcg_buffer_pct_min": 60,
+    "max_trades_per_day": 0,
+    "audit_buys": False,
+    "exclude_human_review": False,
+}
+
+
+def _kernel_allocate_cfg(portfolio_cfg: dict, kernel_cfg: dict) -> dict:
+    """Make `kernel.*` + locked Phase 1 allocator rules the single source of truth so core tweaks never bleed in."""
+    rules_pf = ((kernel_cfg.get("rules") or {}).get("portfolio") or {}) if isinstance(kernel_cfg, dict) else {}
+    pcfg = {**portfolio_cfg, **_LOCKED_PORTFOLIO_RULES, **rules_pf}
     for k in ("max_positions", "min_position_pct", "max_position_pct", "max_single_share_pct", "max_sector_pct"):
-        if swarm_cfg.get(k) is not None:
-            pcfg[k] = swarm_cfg[k]
+        if kernel_cfg.get(k) is not None:
+            pcfg[k] = kernel_cfg[k]
     pcfg["max_trades_per_day"] = 0  # RiskGuard enforces max_buys_per_day without capping exits
     pcfg["audit_buys"] = False
     pcfg["exclude_human_review"] = False
     return pcfg
+
+
+_swarm_allocate_cfg = _kernel_allocate_cfg
 
 
 def _effective_portfolio(ctx: StrategyContext) -> dict:
@@ -140,20 +164,20 @@ class RulesMomentumStrategy:
             return StrategyOutput()
         pf = _effective_portfolio(ctx)
         book_nav = float(pf["capital"])
-        pcfg = _swarm_allocate_cfg(ctx.portfolio_cfg, ctx.swarm_cfg)
+        pcfg = _kernel_allocate_cfg(ctx.portfolio_cfg, ctx.kernel_cfg)
         active_memos = [m for m in ctx.memos if m.symbol not in ctx.sentinel_exits]
         plan = allocate(active_memos, book_nav, pcfg, ctx.tax_cfg, pf, today=ctx.as_of)
-        allow_trim = bool(ctx.swarm_cfg.get("trim_above_cap", True))
+        allow_trim = bool(ctx.kernel_cfg.get("trim_above_cap", True))
         return StrategyOutput(proposals=_rows_to_proposals(plan.rows, allow_trim=allow_trim))
 
 
-class SwarmMomentumStrategy:
+class KernelMomentumStrategy:
     """Deterministic momentum_v2 + deep LLM audit + bounded buy-only Reviewer (max 3 veto replacement rounds)."""
 
     strategy_id = "swarm_momentum_v2"
 
     def propose(self, ctx: StrategyContext) -> StrategyOutput:
-        max_delays = int(ctx.swarm_cfg.get("max_delay_sessions", 2))
+        max_delays = int(ctx.kernel_cfg.get("max_delay_sessions", 2))
         delayed_rows = ctx.book_store.active_delayed_symbols(ctx.book_id, max_delays=max_delays)
         if not ctx.rebalance_due and not delayed_rows:
             return StrategyOutput()
@@ -176,9 +200,9 @@ class SwarmMomentumStrategy:
                 "current_price": float(row.price),
             })
 
-        pcfg = _swarm_allocate_cfg(ctx.portfolio_cfg, ctx.swarm_cfg)
-        allow_trim = bool(ctx.swarm_cfg.get("trim_above_cap", True))
-        max_rounds = int(ctx.swarm_cfg.get("max_replacement_rounds", 3))
+        pcfg = _kernel_allocate_cfg(ctx.portfolio_cfg, ctx.kernel_cfg)
+        allow_trim = bool(ctx.kernel_cfg.get("trim_above_cap", True))
+        max_rounds = int(ctx.kernel_cfg.get("max_replacement_rounds", 3))
         rev_fn = ctx.reviewer_fn or review_buy
 
         by_sym: dict[str, InvestmentMemo] = {m.symbol: m for m in ctx.memos if m.symbol not in ctx.sentinel_exits}
@@ -373,7 +397,7 @@ class SwarmMomentumStrategy:
         Runs ONLY after real rebalance intents and `last_rebalance_period` are safely persisted, so any
         rate-limit, timeout, or crash here never endangers real orders or triggers false CRITICAL alerts.
         """
-        if not ctx.use_llm or not bool(ctx.swarm_cfg.get("review_all_buys", True)):
+        if not ctx.use_llm or not bool(ctx.kernel_cfg.get("review_all_buys", True)):
             return [], []
 
         pf = _effective_portfolio(ctx)
@@ -385,7 +409,7 @@ class SwarmMomentumStrategy:
             for lt in book_lots:
                 lt["current_price"] = float(ctx.current_prices.get(lt["symbol"]) or lt["buy_price"])
 
-        pcfg = _swarm_allocate_cfg(ctx.portfolio_cfg, ctx.swarm_cfg)
+        pcfg = _kernel_allocate_cfg(ctx.portfolio_cfg, ctx.kernel_cfg)
         rev_fn = ctx.reviewer_fn or review_buy
         by_sym: dict[str, InvestmentMemo] = {m.symbol: m for m in ctx.memos if m.symbol not in ctx.sentinel_exits}
         audited: set[str] = {m.symbol for m in by_sym.values() if m.llm_models}
@@ -401,7 +425,7 @@ class SwarmMomentumStrategy:
             key=lambda m: _memo_rank_score(m, rank_metric),
             reverse=True,
         )
-        max_cands = ctx.swarm_cfg.get("review_all_buys_max")
+        max_cands = ctx.kernel_cfg.get("review_all_buys_max")
         if max_cands is not None and int(max_cands) > 0:
             remaining_buys = remaining_buys[: int(max_cands)]
 
@@ -466,3 +490,6 @@ class SwarmMomentumStrategy:
             except Exception as e:  # noqa: BLE001 - degrade safely to deterministic memo / DELAY
                 warnings.append(f"deep audit failed for {sym}: {type(e).__name__}: {e}")
         return by_sym.get(sym)
+
+
+SwarmMomentumStrategy = KernelMomentumStrategy

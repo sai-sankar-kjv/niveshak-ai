@@ -658,7 +658,9 @@ class DataService:
             refresh=refresh,
         )
 
-    def microstructure(self, inst: Instrument, refresh: bool = False) -> DataEnvelope:
+    def microstructure(
+        self, inst: Instrument, refresh: bool = False, *, ipo_lockin_cliff_days: int | None = None
+    ) -> DataEnvelope:
         """Per-symbol India market-microstructure snapshot (surveillance, circuit band, delivery %, IPO lock-in, deals)."""
         sym = inst.symbol
         warns: list[str] = []
@@ -697,7 +699,11 @@ class DataService:
         elif not fb.ok:
             warns += [f"delivery: {w}" for w in fb.warnings]
 
-        cliff_days = self.settings.get("gates", {}).get("ipo_lockin_cliff_days", 21)
+        cliff_days = (
+            ipo_lockin_cliff_days
+            if ipo_lockin_cliff_days is not None
+            else self.settings.get("gates", {}).get("ipo_lockin_cliff_days", 21)
+        )
         if inst.listing_date:
             out["listing_date"] = inst.listing_date
             out.update(nse.ipo_lockin_status(inst.listing_date, cliff_window_days=cliff_days))
@@ -718,11 +724,15 @@ class DataService:
         )
 
     # ---------- bundle ----------
-    def gather(self, inst: Instrument, refresh: bool = False) -> dict[str, DataEnvelope]:
+    def gather(
+        self, inst: Instrument, refresh: bool = False, *, settings: dict | None = None
+    ) -> dict[str, DataEnvelope]:
         """Fetch everything for one instrument; independent sources run concurrently."""
+        cfg = settings if settings is not None else self.settings
         sym = inst.symbol
         sector_ticker = yahoo.SECTOR_INDEX.get(inst.industry or "")
-        mom_uni = self.settings.get("ratings", {}).get("momentum_universe", "nifty200")
+        mom_uni = cfg.get("ratings", {}).get("momentum_universe", "nifty200")
+        cliff_days = cfg.get("gates", {}).get("ipo_lockin_cliff_days", 21)
         jobs = {
             "prices": lambda: self.prices(sym, refresh),
             "benchmark": lambda: self.index_prices(yahoo.NIFTY500),
@@ -731,7 +741,7 @@ class DataService:
             "news": lambda: self.news(inst.name or sym, sym, refresh),
             "macro": lambda: self.macro(refresh),
             "fii_dii": lambda: self.fii_dii(refresh),
-            "microstructure": lambda: self.microstructure(inst, refresh),
+            "microstructure": lambda: self.microstructure(inst, refresh, ipo_lockin_cliff_days=cliff_days),
             "yahoo_info": lambda: self.yahoo_info(sym, refresh),
             "momentum_universe": lambda: self.momentum_universe(mom_uni),
         }

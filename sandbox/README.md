@@ -10,17 +10,17 @@ Changing rules, caps, or Reviewer prompts on the live Phase 1 books (`niveshak_s
 
 | Track | Location / Book IDs | Broker | Mutability |
 |---|---|---|---|
-| **1. Real Portfolio** | `portfolio.yaml` (gitignored), `reports/`, `niveshak watch`/`scan`/`allocate` | None (manual user execution) | **Never** read or written by swarm or sandbox |
-| **2. Phase 1 Paper Swarm** | `config/settings.yaml → swarm:`, `data/swarm_reports/`, books `niveshak_swarm` & `rules_only` | `MegaBullBroker` (`niveshak_swarm`) + `SimBroker` (`rules_only`) | **Locked rules** during 6–12m validation — do not mutate mid-run |
+| **1. Real Portfolio** | `portfolio.yaml` (gitignored), `reports/`, `niveshak watch`/`scan`/`allocate` | None (manual user execution) | **Never** read or written by kernel or sandbox |
+| **2. Phase 1 Paper Kernel** | `config/settings.yaml → kernel:`, `data/kernel_reports/`, books `niveshak_swarm` & `rules_only` | `MegaBullBroker` (`niveshak_swarm`) + `SimBroker` (`rules_only`) | **Locked rules** during 6–12m validation — do not mutate mid-run |
 | **3. Sandbox Experiments** | `sandbox/<experiment>/`, `book_id` prefixed `sandbox_*` (or isolated DB in `data/sandbox/`) | **`SimBroker` ONLY** | Free to iterate, fork, and compare |
 
 ## Hard Rules for Everything in `sandbox/`
 
 1. **`SimBroker` only:** Never import, instantiate, or wrap `MegaBullBroker` (or any real-money broker) inside `sandbox/`.
-2. **Never touch production state:** Never read or modify `portfolio.yaml`, `reports/`, `niveshak_swarm`, `rules_only`, or `config/settings.yaml → swarm:` from sandbox scripts.
+2. **Never touch production state:** Never read or modify `portfolio.yaml`, `reports/`, `niveshak_swarm`, `rules_only`, or `config/settings.yaml → kernel:` from sandbox scripts.
 3. **Keep runtime DBs out of git:** Put scratch SQLite databases and run logs under gitignored `data/sandbox/<experiment>.db` — never commit `.db`, `.sqlite`, `.log`, or secret files into `sandbox/`.
-4. **Reuse the Trading Kernel:** Implement the `Strategy` protocol (`niveshak.swarm.strategy.Strategy`) and run proposals through `RiskGuard`, `BookStore`, `Trader`, and `Scorecard` so comparisons against `niveshak_swarm`, `rules_only`, Nifty 500, and `MOMENTUM.NS` share identical FIFO STCG/LTCG tax, Rs 20 brokerage, and 10 bps slippage accounting.
-5. **Prefix shared-DB books with `sandbox_`:** While prototyping, use an isolated DB (`data/sandbox/<experiment>.db`). Once an experiment is stable enough for ongoing side-by-side tracking in `niveshak swarm status` / `/swarm`, give it a `book_id` starting with `sandbox_` (`kind="sim"`). Tier 1 and Tier 2 go-live checks in `scorecard.py` only evaluate `niveshak_swarm` vs `rules_only`, so `sandbox_*` books never affect the Phase 1 track record.
+4. **Reuse the Trading Kernel:** Implement the `Strategy` protocol (`niveshak.kernel.strategy.Strategy`) and run proposals through `RiskGuard`, `BookStore`, `Trader`, and `Scorecard` so comparisons against `niveshak_swarm`, `rules_only`, Nifty 500, and `MOMENTUM.NS` share identical FIFO STCG/LTCG tax, Rs 20 brokerage, and 10 bps slippage accounting.
+5. **Prefix shared-DB books with `sandbox_`:** While prototyping, use an isolated DB (`data/sandbox/<experiment>.db`). Once an experiment is stable enough for ongoing side-by-side tracking in `niveshak kernel status` / `/kernel`, give it a `book_id` starting with `sandbox_` (`kind="sim"`). Tier 1 and Tier 2 go-live checks in `scorecard.py` only evaluate `niveshak_swarm` vs `rules_only`, so `sandbox_*` books never affect the Phase 1 track record.
 
 ## Organizing an Experiment
 

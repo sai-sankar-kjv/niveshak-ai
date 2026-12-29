@@ -15,12 +15,12 @@ from niveshak.broker import (
     SimBroker,
 )
 from niveshak.data.cache import Store
-from niveshak.swarm.store import BookStore, SwarmLockError, swarm_lock
-from niveshak.swarm.trader import IST, Trader
+from niveshak.kernel.store import BookStore, KernelLockError, kernel_lock
+from niveshak.kernel.trader import IST, Trader
 
 
 def _make_store(tmp_path: Path) -> BookStore:
-    st = Store(f"sqlite:///{tmp_path / 'swarm_test.db'}")
+    st = Store(f"sqlite:///{tmp_path / 'kernel_test.db'}")
     return BookStore(st)
 
 
@@ -92,10 +92,10 @@ def test_api_key_age_warning_and_flock_lock(tmp_path: Path):
     age, warn = bs.track_api_key_age("fp2", today=date(2026, 12, 27))
     assert (age, warn) == (0, False)
 
-    lock_file = tmp_path / "swarm.lock"
-    with swarm_lock(lock_file):
-        with pytest.raises(SwarmLockError):
-            with swarm_lock(lock_file):
+    lock_file = tmp_path / "kernel.lock"
+    with kernel_lock(lock_file):
+        with pytest.raises(KernelLockError):
+            with kernel_lock(lock_file):
                 pass
 
 

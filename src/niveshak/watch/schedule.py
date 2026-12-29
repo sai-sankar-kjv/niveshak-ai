@@ -20,11 +20,16 @@ PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 SCAN_LABEL = "com.niveshak.scan"
 SCAN_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{SCAN_LABEL}.plist"
 
-SWARM_DECIDE_LABEL = "com.niveshak.swarm.decide"
-SWARM_DECIDE_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{SWARM_DECIDE_LABEL}.plist"
+KERNEL_DECIDE_LABEL = "com.niveshak.kernel.decide"
+KERNEL_DECIDE_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{KERNEL_DECIDE_LABEL}.plist"
 
-SWARM_EXECUTE_LABEL = "com.niveshak.swarm.execute"
-SWARM_EXECUTE_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{SWARM_EXECUTE_LABEL}.plist"
+KERNEL_EXECUTE_LABEL = "com.niveshak.kernel.execute"
+KERNEL_EXECUTE_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{KERNEL_EXECUTE_LABEL}.plist"
+
+_LEGACY_SWARM_DECIDE_LABEL = "com.niveshak.swarm.decide"
+_LEGACY_SWARM_DECIDE_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{_LEGACY_SWARM_DECIDE_LABEL}.plist"
+_LEGACY_SWARM_EXECUTE_LABEL = "com.niveshak.swarm.execute"
+_LEGACY_SWARM_EXECUTE_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{_LEGACY_SWARM_EXECUTE_LABEL}.plist"
 
 _WEEKDAY_NAMES = {1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun", 0: "Sun"}
 
@@ -265,7 +270,7 @@ def scan_schedule_status(plist_path: Path | None = None) -> dict:
     return _status_one(SCAN_LABEL, plist_path or SCAN_PLIST_PATH, "scan.log")
 
 
-def build_swarm_decide_plist(
+def build_kernel_decide_plist(
     *,
     hour: int = 20,
     minute: int = 0,
@@ -275,15 +280,15 @@ def build_swarm_decide_plist(
     ssl_cert_file: str | None = None,
     no_llm: bool = False,
 ) -> dict:
-    """Build LaunchAgent plist for evening `niveshak swarm decide` (Mon-Fri 20:00 IST)."""
+    """Build LaunchAgent plist for evening `niveshak kernel decide` (Mon-Fri 20:00 IST)."""
     root = (repo_root or ROOT).resolve()
     uv, env_vars = _build_env(root, uv_bin=uv_bin, webex_bin=webex_bin, ssl_cert_file=ssl_cert_file)
-    args = [uv, "run", "niveshak", "swarm", "decide"]
+    args = [uv, "run", "niveshak", "kernel", "decide"]
     if no_llm:
         args.append("--no-llm")
-    log_file = str(root / "data" / "swarm_decide.log")
+    log_file = str(root / "data" / "kernel_decide.log")
     return {
-        "Label": SWARM_DECIDE_LABEL,
+        "Label": KERNEL_DECIDE_LABEL,
         "ProgramArguments": args,
         "WorkingDirectory": str(root),
         "EnvironmentVariables": env_vars,
@@ -294,7 +299,7 @@ def build_swarm_decide_plist(
     }
 
 
-def build_swarm_execute_plist(
+def build_kernel_execute_plist(
     *,
     times: list[tuple[int, int]] | None = None,
     repo_root: Path | None = None,
@@ -302,7 +307,7 @@ def build_swarm_execute_plist(
     webex_bin: str | None = None,
     ssl_cert_file: str | None = None,
 ) -> dict:
-    """Build LaunchAgent plist for morning `niveshak swarm execute` (Mon-Fri 09:30, 11:00, 14:00 IST)."""
+    """Build LaunchAgent plist for morning `niveshak kernel execute` (Mon-Fri 09:30, 11:00, 14:00 IST)."""
     root = (repo_root or ROOT).resolve()
     uv, env_vars = _build_env(root, uv_bin=uv_bin, webex_bin=webex_bin, ssl_cert_file=ssl_cert_file)
     slots = times or [(9, 30), (11, 0), (14, 0)]
@@ -311,10 +316,10 @@ def build_swarm_execute_plist(
         for wd in range(1, 6)
         for (h, m) in slots
     ]
-    log_file = str(root / "data" / "swarm_execute.log")
+    log_file = str(root / "data" / "kernel_execute.log")
     return {
-        "Label": SWARM_EXECUTE_LABEL,
-        "ProgramArguments": [uv, "run", "niveshak", "swarm", "execute"],
+        "Label": KERNEL_EXECUTE_LABEL,
+        "ProgramArguments": [uv, "run", "niveshak", "kernel", "execute"],
         "WorkingDirectory": str(root),
         "EnvironmentVariables": env_vars,
         "StartCalendarInterval": intervals,
@@ -324,7 +329,7 @@ def build_swarm_execute_plist(
     }
 
 
-def install_swarm_schedules(
+def install_kernel_schedules(
     *,
     decide_hour: int = 20,
     decide_minute: int = 0,
@@ -333,42 +338,50 @@ def install_swarm_schedules(
     decide_plist_path: Path | None = None,
     execute_plist_path: Path | None = None,
 ) -> tuple[tuple[Path, bool, str], tuple[Path, bool, str]]:
+    if decide_plist_path is None and _LEGACY_SWARM_DECIDE_PLIST.exists():
+        _uninstall_one(_LEGACY_SWARM_DECIDE_LABEL, _LEGACY_SWARM_DECIDE_PLIST)
+    if execute_plist_path is None and _LEGACY_SWARM_EXECUTE_PLIST.exists():
+        _uninstall_one(_LEGACY_SWARM_EXECUTE_LABEL, _LEGACY_SWARM_EXECUTE_PLIST)
     slots = execute_times or [(9, 30), (11, 0), (14, 0)]
     d_res = _load_plist(
-        SWARM_DECIDE_LABEL,
-        decide_plist_path or SWARM_DECIDE_PLIST_PATH,
-        build_swarm_decide_plist(hour=decide_hour, minute=decide_minute, no_llm=no_llm),
+        KERNEL_DECIDE_LABEL,
+        decide_plist_path or KERNEL_DECIDE_PLIST_PATH,
+        build_kernel_decide_plist(hour=decide_hour, minute=decide_minute, no_llm=no_llm),
         f"Mon–Fri {decide_hour:02d}:{decide_minute:02d} local time",
     )
     times_lbl = ", ".join(f"{h:02d}:{m:02d}" for h, m in slots)
     e_res = _load_plist(
-        SWARM_EXECUTE_LABEL,
-        execute_plist_path or SWARM_EXECUTE_PLIST_PATH,
-        build_swarm_execute_plist(times=slots),
+        KERNEL_EXECUTE_LABEL,
+        execute_plist_path or KERNEL_EXECUTE_PLIST_PATH,
+        build_kernel_execute_plist(times=slots),
         f"Mon–Fri {times_lbl} local time",
     )
     return d_res, e_res
 
 
-def uninstall_swarm_schedules(
+def uninstall_kernel_schedules(
     *,
     decide_plist_path: Path | None = None,
     execute_plist_path: Path | None = None,
 ) -> tuple[tuple[bool, str], tuple[bool, str]]:
+    if decide_plist_path is None and _LEGACY_SWARM_DECIDE_PLIST.exists():
+        _uninstall_one(_LEGACY_SWARM_DECIDE_LABEL, _LEGACY_SWARM_DECIDE_PLIST)
+    if execute_plist_path is None and _LEGACY_SWARM_EXECUTE_PLIST.exists():
+        _uninstall_one(_LEGACY_SWARM_EXECUTE_LABEL, _LEGACY_SWARM_EXECUTE_PLIST)
     return (
-        _uninstall_one(SWARM_DECIDE_LABEL, decide_plist_path or SWARM_DECIDE_PLIST_PATH),
-        _uninstall_one(SWARM_EXECUTE_LABEL, execute_plist_path or SWARM_EXECUTE_PLIST_PATH),
+        _uninstall_one(KERNEL_DECIDE_LABEL, decide_plist_path or KERNEL_DECIDE_PLIST_PATH),
+        _uninstall_one(KERNEL_EXECUTE_LABEL, execute_plist_path or KERNEL_EXECUTE_PLIST_PATH),
     )
 
 
-def swarm_schedule_status(
+def kernel_schedule_status(
     *,
     decide_plist_path: Path | None = None,
     execute_plist_path: Path | None = None,
 ) -> dict[str, dict]:
-    d_st = _status_one(SWARM_DECIDE_LABEL, decide_plist_path or SWARM_DECIDE_PLIST_PATH, "swarm_decide.log")
-    e_st = _status_one(SWARM_EXECUTE_LABEL, execute_plist_path or SWARM_EXECUTE_PLIST_PATH, "swarm_execute.log")
-    target = execute_plist_path or SWARM_EXECUTE_PLIST_PATH
+    d_st = _status_one(KERNEL_DECIDE_LABEL, decide_plist_path or KERNEL_DECIDE_PLIST_PATH, "kernel_decide.log")
+    e_st = _status_one(KERNEL_EXECUTE_LABEL, execute_plist_path or KERNEL_EXECUTE_PLIST_PATH, "kernel_execute.log")
+    target = execute_plist_path or KERNEL_EXECUTE_PLIST_PATH
     if target.exists():
         try:
             d = plistlib.loads(target.read_bytes())
@@ -379,3 +392,10 @@ def swarm_schedule_status(
         except Exception:  # noqa: BLE001
             pass
     return {"decide": d_st, "execute": e_st}
+
+
+build_swarm_decide_plist = build_kernel_decide_plist
+build_swarm_execute_plist = build_kernel_execute_plist
+install_swarm_schedules = install_kernel_schedules
+uninstall_swarm_schedules = uninstall_kernel_schedules
+swarm_schedule_status = kernel_schedule_status

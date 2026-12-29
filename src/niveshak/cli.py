@@ -23,14 +23,15 @@ schedule_app = typer.Typer(
     add_completion=False,
     help="Manage unattended weekday macOS launchd scheduling for `niveshak watch`.",
 )
-swarm_app = typer.Typer(
+kernel_app = typer.Typer(
     add_completion=False,
-    help="Autonomous multi-book paper trading on MegaBull (virtual money only; never touches portfolio.yaml).",
+    help="Autonomous multi-book Trading Kernel on MegaBull (virtual money only; never touches portfolio.yaml).",
 )
-swarm_sched_app = typer.Typer(add_completion=False, help="Manage macOS launchd LaunchAgents for `niveshak swarm`.")
-swarm_app.add_typer(swarm_sched_app, name="schedule")
+kernel_sched_app = typer.Typer(add_completion=False, help="Manage macOS launchd LaunchAgents for `niveshak kernel`.")
+kernel_app.add_typer(kernel_sched_app, name="schedule")
 app.add_typer(schedule_app, name="schedule")
-app.add_typer(swarm_app, name="swarm")
+app.add_typer(kernel_app, name="kernel")
+app.add_typer(kernel_app, name="swarm", hidden=True)
 console = Console()
 
 RATING_STYLE = {Rating.BUY: "bold green", Rating.ACCUMULATE: "green", Rating.WATCHLIST: "yellow", Rating.AVOID: "bold red"}
@@ -1401,11 +1402,11 @@ def serve(host: str = "127.0.0.1", port: int = 8000):
     uvicorn.run("niveshak.web.app:app", host=host, port=port, log_level="warning")
 
 
-# -------------------- Swarm paper-trading CLI (MegaBull virtual money only) --------------------
+# -------------------- Trading Kernel CLI (MegaBull virtual money only) --------------------
 
 
-@swarm_app.command("doctor")
-def swarm_doctor(
+@kernel_app.command("doctor")
+def kernel_doctor(
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON (read-only)"),
     verbose: bool = typer.Option(False, "-v"),
 ):
@@ -1413,13 +1414,13 @@ def swarm_doctor(
     import json
 
     _setup_logging(verbose)
-    from niveshak.swarm.cycle import run_doctor
+    from niveshak.kernel.cycle import run_doctor
 
     res = run_doctor()
     if as_json:
         typer.echo(json.dumps(res, indent=2, default=str))
         raise typer.Exit(0 if res["ok"] else 1)
-    console.rule("[bold green]SWARM DOCTOR: READY[/]" if res["ok"] else "[bold red]SWARM DOCTOR: NOT READY[/]")
+    console.rule("[bold green]KERNEL DOCTOR: READY[/]" if res["ok"] else "[bold red]KERNEL DOCTOR: NOT READY[/]")
     for name, info in res["checks"].items():
         icon = "✅" if info.get("ok") else "❌"
         console.print(f"  {icon} [bold]{name}[/]: {info}")
@@ -1428,8 +1429,33 @@ def swarm_doctor(
     raise typer.Exit(0 if res["ok"] else 1)
 
 
-@swarm_app.command("decide")
-def swarm_decide(
+def _print_kernel_cycle_result(label: str, res: dict) -> None:
+    """Print cycle digest, or explicit timestamped error/alerts + delivery status so launchd logs are never silent."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if res.get("digest"):
+        console.print(res["digest"])
+    elif not res.get("ok"):
+        now_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M IST")
+        console.print(f"[bold red]Niveshak {label} FAILED ({now_ist})[/]")
+        if res.get("error"):
+            console.print(f"  Error: {res['error']}")
+        for alert in res.get("alerts") or []:
+            if alert != res.get("error"):
+                console.print(f"  ⚠️  {alert}")
+    delivery = res.get("delivery") or {}
+    if delivery and (not res.get("ok") or any(not ok for ok, _ in delivery.values())):
+        for ch, (ok, msg) in delivery.items():
+            tag = "[green]sent[/]" if ok else "[yellow]not sent[/]"
+            console.print(f"  notify:{ch:14s} {tag} ({msg})")
+    flushed = int(res.get("flushed_alerts") or 0)
+    if flushed > 0:
+        console.print(f"[dim]Flushed {flushed} delayed failure alert(s) to Telegram.[/]")
+
+
+@kernel_app.command("decide")
+def kernel_decide(
     dry_run: bool = typer.Option(False, "--dry-run", help="Evaluate cycle and print planned intents without saving or notifying"),
     force: bool = typer.Option(False, "--force", help="Bypass the 08:30-16:30 IST blocked time-window guard"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Skip LLM deep audit & Reviewer (deterministic approval)"),
@@ -1438,37 +1464,35 @@ def swarm_decide(
 ):
     """Evening decision cycle: reconcile, post-close EOD Data Gate, Sentinel exits, monthly rebalance & Reviewer."""
     _setup_logging(verbose)
-    from niveshak.swarm.cycle import run_decide
+    from niveshak.kernel.cycle import run_decide
 
     res = run_decide(dry_run=dry_run, force=force, use_llm=not no_llm, notify=not no_notify)
     if res.get("skipped"):
         console.print(f"[yellow]{res['reason']}[/]")
         return
-    if res.get("digest"):
-        console.print(res["digest"])
+    _print_kernel_cycle_result("Kernel Decide", res)
     if not res.get("ok"):
         raise typer.Exit(1)
 
 
-@swarm_app.command("execute")
-def swarm_execute(
+@kernel_app.command("execute")
+def kernel_execute(
     dry_run: bool = typer.Option(False, "--dry-run", help="Simulate execution without placing orders on MegaBull"),
     no_notify: bool = typer.Option(False, "--no-notify", help="Suppress Telegram/Webex digest"),
     verbose: bool = typer.Option(False, "-v"),
 ):
     """Morning execution cycle (09:20-15:15 IST): sells first, refreshes cash, LTP gap check, MKT CNC buys."""
     _setup_logging(verbose)
-    from niveshak.swarm.cycle import run_execute
+    from niveshak.kernel.cycle import run_execute
 
     res = run_execute(dry_run=dry_run, notify=not no_notify)
-    if res.get("digest"):
-        console.print(res["digest"])
+    _print_kernel_cycle_result("Kernel Execute", res)
     if not res.get("ok"):
         raise typer.Exit(1)
 
 
-@swarm_app.command("status")
-def swarm_status(
+@kernel_app.command("status")
+def kernel_status(
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON (read-only)"),
     verbose: bool = typer.Option(False, "-v"),
 ):
@@ -1478,20 +1502,21 @@ def swarm_status(
     _setup_logging(verbose)
     from niveshak.config import get_settings
     from niveshak.data.service import get_service
-    from niveshak.swarm.scorecard import build_scorecard, load_scorecard_prices
-    from niveshak.swarm.store import BookStore
+    from niveshak.kernel.cycle import isolate_kernel_settings
+    from niveshak.kernel.scorecard import build_scorecard, load_scorecard_prices
+    from niveshak.kernel.store import BookStore
 
-    s = get_settings()
-    scfg = s.get("swarm") or {}
+    s = isolate_kernel_settings(get_settings())
+    scfg = s["kernel"]
     ds = get_service()
     bs = BookStore(ds.store)
     prices = load_scorecard_prices(ds, bs, horizon_days=int(scfg.get("attribution_horizon_days", 90)))
-    sc = build_scorecard(bs, current_prices=prices, swarm_cfg=scfg, tax_cfg=s.get("tax"))
+    sc = build_scorecard(bs, current_prices=prices, kernel_cfg=scfg, tax_cfg=s["tax"])
     if as_json:
         typer.echo(json.dumps(sc, indent=2, default=str))
         return
 
-    t = Table(title=f"Swarm Books ({sc['as_of']})")
+    t = Table(title=f"Trading Kernel Books ({sc['as_of']})")
     for c in ("Book", "Kind", "Status", "Modelled NAV", "Ret%", "Raw NAV", "Daily Max DD", "Pos", "Frozen"):
         t.add_column(c)
     for bid, b in sc["books"].items():
@@ -1525,16 +1550,16 @@ def swarm_status(
         console.print(f"  {'✅' if ok else '❌'} {name}")
 
 
-@swarm_app.command("book")
-def swarm_book(
+@kernel_app.command("book")
+def kernel_book(
     book_id: str = typer.Option("niveshak_swarm", "--book", help="Book ID (e.g. niveshak_swarm or rules_only)"),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON (read-only)"),
 ):
-    """Inspect open FIFO lots, cash, pending intents, and frozen symbols for a swarm book."""
+    """Inspect open FIFO lots, cash, pending intents, and frozen symbols for a Trading Kernel book."""
     import json
 
     from niveshak.data.service import get_service
-    from niveshak.swarm.store import BookStore
+    from niveshak.kernel.store import BookStore
 
     bs = BookStore(get_service().store)
     book = bs.get_book(book_id)
@@ -1550,7 +1575,7 @@ def swarm_book(
     if as_json:
         typer.echo(json.dumps(payload, indent=2, default=str))
         return
-    console.rule(f"[bold]Swarm Book: {book_id} ({book['status']}) · Cash Rs {book['cash']:,.0f}[/]")
+    console.rule(f"[bold]Kernel Book: {book_id} ({book['status']}) · Cash Rs {book['cash']:,.0f}[/]")
     lt = Table(title=f"Open FIFO Lots ({len(payload['lots'])})")
     for c in ("Symbol", "Industry", "Qty", "Buy Price", "Buy Date", "Stop"):
         lt.add_column(c)
@@ -1566,8 +1591,8 @@ def swarm_book(
             console.print(f"  {sym}: {info['reason']}")
 
 
-@swarm_app.command("decisions")
-def swarm_decisions(
+@kernel_app.command("decisions")
+def kernel_decisions(
     book_id: str = typer.Option("niveshak_swarm", "--book"),
     limit: int = typer.Option(50, "--limit"),
     selected_only: bool = typer.Option(False, "--selected-only", help="Show only portfolio-selected BUY/ADD decisions"),
@@ -1577,7 +1602,7 @@ def swarm_decisions(
     import json
 
     from niveshak.data.service import get_service
-    from niveshak.swarm.store import BookStore
+    from niveshak.kernel.store import BookStore
 
     bs = BookStore(get_service().store)
     rows = bs.list_decisions(book_id, selected=True if selected_only else None, limit=limit)
@@ -1596,8 +1621,8 @@ def swarm_decisions(
     console.print(t)
 
 
-@swarm_app.command("halt")
-def swarm_halt(
+@kernel_app.command("halt")
+def kernel_halt(
     book_id: str = typer.Option("all", "--book", help="Book ID or 'all'"),
     reason: str = typer.Option("manual halt", "--reason"),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON (fail-closed kill switch)"),
@@ -1606,7 +1631,7 @@ def swarm_halt(
     import json
 
     from niveshak.data.service import get_service
-    from niveshak.swarm.store import BookStore
+    from niveshak.kernel.store import BookStore
 
     bs = BookStore(get_service().store)
     targets = [b["book_id"] for b in bs.list_books()] if book_id == "all" else [book_id]
@@ -1617,27 +1642,27 @@ def swarm_halt(
     if as_json:
         typer.echo(json.dumps(out, indent=2))
         return
-    console.print(f"[bold red]Halted swarm book(s):[/] {', '.join(targets) or 'none'} ({reason})")
+    console.print(f"[bold red]Halted kernel book(s):[/] {', '.join(targets) or 'none'} ({reason})")
 
 
-@swarm_app.command("resume")
-def swarm_resume(
+@kernel_app.command("resume")
+def kernel_resume(
     book_id: str = typer.Option("niveshak_swarm", "--book", help="Book ID or 'all' (human CLI-only)"),
 ):
     """Clear manual halt or drawdown buy-pause (human CLI-only; never exposed on web or JSON agent surface)."""
     from niveshak.data.service import get_service
-    from niveshak.swarm.store import BookStore
+    from niveshak.kernel.store import BookStore
 
     bs = BookStore(get_service().store)
     targets = [b["book_id"] for b in bs.list_books()] if book_id == "all" else [book_id]
     for bid in targets:
         if bs.get_book(bid):
             bs.set_book_status(bid, "active", "resumed via CLI")
-    console.print(f"[bold green]Resumed swarm book(s):[/] {', '.join(targets) or 'none'}")
+    console.print(f"[bold green]Resumed kernel book(s):[/] {', '.join(targets) or 'none'}")
 
 
-@swarm_app.command("cancel")
-def swarm_cancel():
+@kernel_app.command("cancel")
+def kernel_cancel():
     """Bulk-cancel any open PENDING orders on MegaBull (human CLI-only hygiene command)."""
     from niveshak.broker import MegaBullBroker
     from niveshak.watch.notify import load_dotenv
@@ -1654,8 +1679,8 @@ def swarm_cancel():
         console.print(f"  order #{r.order_id}: {r.status} {r.msg or ''}")
 
 
-@swarm_app.command("reconcile")
-def swarm_reconcile(
+@kernel_app.command("reconcile")
+def kernel_reconcile(
     accept_broker: str = typer.Option(None, "--accept-broker", help="Align local FIFO lots to MegaBull for SYM and unfreeze"),
     sync_cash: bool = typer.Option(
         False, "--sync-cash", help="Also sync local cash to MegaBull available cash (for unrecorded fills)"
@@ -1666,8 +1691,8 @@ def swarm_reconcile(
     """Reconcile niveshak_swarm against MegaBull and resolve frozen symbols/splits (human CLI-only)."""
     from niveshak.broker import MegaBullBroker
     from niveshak.data.service import get_service
-    from niveshak.swarm.cycle import PRIMARY_BOOK
-    from niveshak.swarm.store import BookStore
+    from niveshak.kernel.cycle import PRIMARY_BOOK
+    from niveshak.kernel.store import BookStore
     from niveshak.watch.notify import load_dotenv
 
     load_dotenv()
@@ -1695,33 +1720,34 @@ def swarm_reconcile(
         console.print(f"  [red]{m.symbol}[/]: {m.detail}")
 
 
-@swarm_sched_app.command("install")
-def swarm_schedule_install(
+@kernel_sched_app.command("install")
+def kernel_schedule_install(
     no_llm: bool = typer.Option(False, "--no-llm", help="Disable LLM audit/Reviewer in scheduled decide runs"),
 ):
-    """Install both macOS launchd LaunchAgents (`com.niveshak.swarm.decide` and `com.niveshak.swarm.execute`)."""
+    """Install both macOS launchd LaunchAgents (`com.niveshak.kernel.decide` and `com.niveshak.kernel.execute`)."""
     from niveshak.config import get_settings
-    from niveshak.watch.schedule import install_swarm_schedules
+    from niveshak.watch.schedule import install_kernel_schedules
 
-    scfg = get_settings().get("swarm") or {}
+    s = get_settings()
+    scfg = s.get("kernel") or s.get("swarm") or {}
     dh, dm = int(scfg.get("decide_hour", 20)), int(scfg.get("decide_minute", 0))
     raw_times = scfg.get("execute_times") or [[9, 30], [11, 0], [14, 0]]
     slots = [(int(x[0]), int(x[1])) for x in raw_times]
-    (dp, dok, dmsg), (ep, eok, emsg) = install_swarm_schedules(
+    (dp, dok, dmsg), (ep, eok, emsg) = install_kernel_schedules(
         decide_hour=dh, decide_minute=dm, execute_times=slots, no_llm=no_llm
     )
-    console.print(f"[bold]Swarm decide plist:[/]  {dp} → {'[green]' if dok else '[yellow]'}{dmsg}[/]")
-    console.print(f"[bold]Swarm execute plist:[/] {ep} → {'[green]' if eok else '[yellow]'}{emsg}[/]")
+    console.print(f"[bold]Kernel decide plist:[/]  {dp} → {'[green]' if dok else '[yellow]'}{dmsg}[/]")
+    console.print(f"[bold]Kernel execute plist:[/] {ep} → {'[green]' if eok else '[yellow]'}{emsg}[/]")
 
 
-@swarm_sched_app.command("status")
-def swarm_schedule_status_cmd():
-    """Show macOS launchd state for `com.niveshak.swarm.decide` and `com.niveshak.swarm.execute`."""
-    from niveshak.watch.schedule import swarm_schedule_status
+@kernel_sched_app.command("status")
+def kernel_schedule_status_cmd():
+    """Show macOS launchd state for `com.niveshak.kernel.decide` and `com.niveshak.kernel.execute`."""
+    from niveshak.watch.schedule import kernel_schedule_status
 
-    st = swarm_schedule_status()
+    st = kernel_schedule_status()
     for name, info in st.items():
-        console.rule(f"[bold]Swarm {name} ({info['label']})[/]")
+        console.rule(f"[bold]Kernel {name} ({info['label']})[/]")
         console.print(f"Plist:    {info['plist_path']} ({'installed' if info['installed'] else 'not installed'})")
         console.print(f"Launchd:  {'[green]loaded[/]' if info['loaded'] else '[yellow]not loaded[/]'}")
         console.print(f"Schedule: {info['schedule'] or '–'}")
@@ -1729,14 +1755,14 @@ def swarm_schedule_status_cmd():
             console.print(f"  [dim]{ln}[/]")
 
 
-@swarm_sched_app.command("uninstall")
-def swarm_schedule_uninstall():
-    """Unload and remove both swarm macOS launchd LaunchAgents."""
-    from niveshak.watch.schedule import uninstall_swarm_schedules
+@kernel_sched_app.command("uninstall")
+def kernel_schedule_uninstall():
+    """Unload and remove both kernel macOS launchd LaunchAgents."""
+    from niveshak.watch.schedule import uninstall_kernel_schedules
 
-    (_, dmsg), (_, emsg) = uninstall_swarm_schedules()
-    console.print(f"[yellow]Swarm decide removed:[/]  {dmsg}")
-    console.print(f"[yellow]Swarm execute removed:[/] {emsg}")
+    (_, dmsg), (_, emsg) = uninstall_kernel_schedules()
+    console.print(f"[yellow]Kernel decide removed:[/]  {dmsg}")
+    console.print(f"[yellow]Kernel execute removed:[/] {emsg}")
 
 
 if __name__ == "__main__":

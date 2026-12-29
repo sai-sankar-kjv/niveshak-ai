@@ -6,16 +6,23 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 import httpx
 
@@ -26,6 +33,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 _IST = ZoneInfo("Asia/Kolkata")
+FAILED_ALERTS_PATH = ROOT / "data" / "failed_alerts.jsonl"
+_MAX_SPOOLED_ALERTS = 50
 
 _SEV_ICON = {"critical": "🔴", "warning": "🟡", "info": "🔵"}
 _SEV_ORDER = {"critical": 0, "warning": 1, "info": 2}
@@ -281,6 +290,134 @@ def _send_macos(title: str, body: str) -> tuple[bool, str]:
         return False, f"{type(e).__name__}: {e}"
 
 
+def _resolve_outbox_path(outbox_path: Path | None = None) -> Path:
+    if outbox_path is not None:
+        return Path(outbox_path)
+    env_p = os.environ.get("NIVESHAK_FAILED_ALERTS_PATH", "").strip()
+    return Path(env_p) if env_p else FAILED_ALERTS_PATH
+
+
+@contextmanager
+def _outbox_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = path.with_name(path.name + ".lock")
+    fh = lock_file.open("a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
+
+
+def _read_outbox_locked(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    entries: list[dict] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict) and obj.get("message"):
+                entries.append(obj)
+        except ValueError:
+            continue
+    return entries
+
+
+def _write_outbox_locked(path: Path, entries: list[dict]) -> None:
+    if not entries:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    body = "\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n"
+    tmp.write_text(body, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _spool_failed_alert(
+    source: str,
+    error: str,
+    message: str,
+    reason: str,
+    *,
+    created_at: str,
+    outbox_path: Path | None = None,
+) -> Path | None:
+    """Persist an undelivered (already secret-redacted) failure alert for replay on the next online run."""
+    path = _resolve_outbox_path(outbox_path)
+    entry = {
+        "created_at": created_at,
+        "source": source,
+        "error": _redact_secrets(error).strip()[:500],
+        "message": _redact_secrets(message),
+        "last_reason": _redact_secrets(reason).strip()[:240],
+    }
+    try:
+        with _outbox_lock(path):
+            items = _read_outbox_locked(path)
+            items.append(entry)
+            if len(items) > _MAX_SPOOLED_ALERTS:
+                items = items[-_MAX_SPOOLED_ALERTS:]
+            _write_outbox_locked(path, items)
+        return path
+    except Exception as exc:  # noqa: BLE001 - outbox must never crash failure path
+        log.error("failed to spool undelivered alert (%s): %s", source, exc)
+        return None
+
+
+def flush_failed_alerts(*, outbox_path: Path | None = None, max_items: int = 20) -> dict[str, int]:
+    """Replay spooled offline failure alerts to Telegram; stops immediately on first delivery error."""
+    path = _resolve_outbox_path(outbox_path)
+    if not path.exists():
+        return {"sent": 0, "remaining": 0}
+    try:
+        from niveshak.agents.llm import ensure_ssl_cert_file
+
+        load_dotenv()
+        ensure_ssl_cert_file()
+        with _outbox_lock(path):
+            items = _read_outbox_locked(path)
+            if not items:
+                _write_outbox_locked(path, [])
+                return {"sent": 0, "remaining": 0}
+            sent = 0
+            limit = max(1, int(max_items))
+            remaining: list[dict] = []
+            for idx, item in enumerate(items):
+                if sent >= limit:
+                    remaining.extend(items[idx:])
+                    break
+                orig_ts = item.get("created_at") or "unknown time"
+                orig_why = item.get("last_reason") or "offline"
+                replay_msg = (
+                    f"📬 Delayed Failure Alert (queued at {orig_ts}; initial send failed: {orig_why})\n\n"
+                    f"{item['message']}"
+                )
+                ok, _ = _send_telegram(replay_msg)
+                if ok:
+                    sent += 1
+                else:
+                    # Still offline or Telegram unreachable — keep this and subsequent entries intact.
+                    remaining.extend(items[idx:])
+                    break
+            _write_outbox_locked(path, remaining)
+            return {"sent": sent, "remaining": len(remaining)}
+    except Exception as exc:  # noqa: BLE001 - replay is best-effort and must never crash caller
+        log.error("flush_failed_alerts failed: %s", exc)
+        return {"sent": 0, "remaining": -1}
+
+
 def dispatch_markdown(title: str, message: str, watch_cfg: dict) -> dict[str, tuple[bool, str]]:
     """Send a Markdown digest/alert across all enabled channels independently; one failure never blocks another."""
     from niveshak.agents.llm import ensure_ssl_cert_file
@@ -291,6 +428,8 @@ def dispatch_markdown(title: str, message: str, watch_cfg: dict) -> dict[str, tu
     results: dict[str, tuple[bool, str]] = {}
     if channels.get("telegram", True):
         results["telegram"] = _send_telegram(message)
+        if results["telegram"][0]:
+            flush_failed_alerts()
     if channels.get("webex", True):
         results["webex"] = _send_webex(message, watch_cfg)
     if channels.get("macos", False):
@@ -314,8 +453,9 @@ def notify_failure(
     *,
     detail: str = "",
     watch_cfg: dict | None = None,
+    outbox_path: Path | None = None,
 ) -> dict[str, tuple[bool, str]]:
-    """Fail-safe failure notifier: always attempts Telegram (plus configured watch channels) and never raises."""
+    """Fail-safe failure notifier: always attempts Telegram, spools to local outbox if offline, and never raises."""
     try:
         load_dotenv()
         now_str = datetime.now(_IST).strftime("%Y-%m-%d %H:%M IST")
@@ -337,10 +477,21 @@ def notify_failure(
         res = dispatch_markdown(f"Niveshak Failure · {source}", msg, base_cfg)
         tg = res.get("telegram")
         if tg and not tg[0]:
-            log.warning("TELEGRAM_FAILURE_ALERT_UNDELIVERED (%s): %s", source, tg[1])
+            tg_reason = str(tg[1] or "")
+            spooled_note = ""
+            if not tg_reason.startswith("skipped ("):
+                sp = _spool_failed_alert(
+                    source, clean_err, msg, tg_reason, created_at=now_str, outbox_path=outbox_path
+                )
+                if sp is not None:
+                    spooled_note = f" (spooled to {sp})"
+                    res["outbox"] = (True, f"spooled ({sp.name})")
+            if "macos" not in res:
+                res["macos_fallback"] = _send_macos(f"Niveshak Failure · {source}", clean_err)
+            log.error("TELEGRAM_FAILURE_ALERT_UNDELIVERED (%s): %s%s", source, tg_reason, spooled_note)
         return res
     except Exception as exc:  # noqa: BLE001 - failure alert path must never crash caller
-        log.warning("notify_failure itself failed (%s): %s", source, exc)
+        log.error("notify_failure itself failed (%s): %s", source, exc)
         return {"telegram": (False, f"{type(exc).__name__}: {exc}")}
 
 

@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Swarm Paper Trading · Niveshak{% endblock %}
-{% block topbar_title %}Niveshak Swarm · MegaBull Paper Trading{% endblock %}
+{% block title %}Trading Kernel · Niveshak{% endblock %}
+{% block topbar_title %}Niveshak Trading Kernel · MegaBull Paper Trading{% endblock %}
 {% block topbar_sub %}Autonomous virtual-money CNC simulator vs rules-only shadow book &amp; go-live scorecard{% endblock %}
 {% block content %}
 
 <section class="card">
   <div class="card-head" style="margin-bottom:8px">
     <div>
-      <h2>Niveshak Swarm · MegaBull Paper Trading</h2>
+      <h2>Niveshak Trading Kernel · MegaBull Paper Trading</h2>
       <div class="card-sub">
         Decide: <span class="pill {{ 'ok' if sched.decide.loaded else 'warn' }}">{{ sched.decide.schedule if sched.decide.loaded else 'NOT SCHEDULED' }}</span>
         &nbsp;Execute: <span class="pill {{ 'ok' if sched.execute.loaded else 'warn' }}">{{ sched.execute.schedule if sched.execute.loaded else 'NOT SCHEDULED' }}</span>
@@ -15,25 +15,25 @@
         &nbsp;· Last execute: <b class="mono">{{ last_execute_at or 'never' }}</b>
       </div>
     </div>
-    <form id="swarm-halt-form" method="post" action="/swarm/halt" style="margin:0">
+    <form id="kernel-halt-form" method="post" action="/kernel/halt" style="margin:0">
       <button type="submit" class="btn btn-danger">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-        Halt All Swarm Books
+        Halt All Kernel Books
       </button>
     </form>
   </div>
   {% if halt_notice %}
   <div class="callout bad" style="margin:10px 0 0">
-    <b>{{ halt_notice }}</b> — Resume via CLI only: <code>uv run niveshak swarm resume</code>
+    <b>{{ halt_notice }}</b> — Resume via CLI only: <code>uv run niveshak kernel resume</code>
   </div>
   {% endif %}
 </section>
 
-<div class="modal-backdrop no-print" id="halt-modal" role="dialog" aria-modal="true" aria-label="Confirm Swarm Halt">
+<div class="modal-backdrop no-print" id="halt-modal" role="dialog" aria-modal="true" aria-label="Confirm Kernel Halt">
   <div class="modal-panel" style="max-width:440px;padding:20px">
-    <h2 style="margin:0 0 8px">Halt all Swarm paper-trading books?</h2>
+    <h2 style="margin:0 0 8px">Halt all Trading Kernel paper books?</h2>
     <p class="small muted" style="margin:0 0 16px">
-      This immediately sets every active Swarm book to <code>halted</code>. Resuming requires explicit CLI approval (<code>uv run niveshak swarm resume</code>).
+      This immediately sets every active Trading Kernel book to <code>halted</code>. Resuming requires explicit CLI approval (<code>uv run niveshak kernel resume</code>).
     </p>
     <div style="display:flex;justify-content:flex-end;gap:10px">
       <button type="button" class="btn btn-ghost" id="halt-cancel">Cancel</button>
@@ -82,10 +82,10 @@
   </div>
   {% else %}
   <div class="empty-state">
-    <p>No swarm books initialized yet.</p>
+    <p>No kernel books initialized yet.</p>
     <div class="cli-box" style="max-width:480px;margin:10px auto 0">
-      <code>uv run niveshak swarm doctor &amp;&amp; uv run niveshak swarm decide --dry-run</code>
-      <button type="button" class="copy-btn" data-copy="uv run niveshak swarm doctor && uv run niveshak swarm decide --dry-run">Copy</button>
+      <code>uv run niveshak kernel doctor &amp;&amp; uv run niveshak kernel decide --dry-run</code>
+      <button type="button" class="copy-btn" data-copy="uv run niveshak kernel doctor && uv run niveshak kernel decide --dry-run">Copy</button>
     </div>
   </div>
   {% endif %}
@@ -103,11 +103,11 @@
       <span><i class="legend-swatch" style="background:var(--muted)"></i> Raw NAV</span>
     </div>
   </div>
-  <script type="application/json" id="swarm-nav-data">
+  <script type="application/json" id="kernel-nav-data">
     [{% for r in nav_history %}{"as_of": {{ r.as_of | string | tojson }}, "modelled": {{ r.modelled_nav }}, "raw": {{ r.raw_nav }}, "dd": {{ r.daily_drawdown_pct }}}{{ "," if not loop.last }}{% endfor %}]
   </script>
   {% if nav_history | length >= 2 %}
-    <div id="swarm-nav-chart"></div>
+    <div id="kernel-nav-chart"></div>
   {% else %}
     <p class="small muted">Equity curve appears automatically once 2 or more daily NAV snapshots are recorded.</p>
   {% endif %}

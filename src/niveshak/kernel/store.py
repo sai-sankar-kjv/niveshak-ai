@@ -180,21 +180,24 @@ swarm_frozen = Table(
 )
 
 
-class SwarmLockError(RuntimeError):
-    """Another swarm process already holds the cross-process lock."""
+class KernelLockError(RuntimeError):
+    """Another kernel process already holds the cross-process lock."""
+
+
+SwarmLockError = KernelLockError
 
 
 @contextmanager
-def swarm_lock(lock_path: Path | None = None):
-    """Cross-process non-blocking file lock preventing concurrent launchd/CLI swarm runs."""
-    path = lock_path or (ROOT / "data" / "swarm.lock")
+def kernel_lock(lock_path: Path | None = None):
+    """Cross-process non-blocking file lock preventing concurrent launchd/CLI kernel runs."""
+    path = lock_path or (ROOT / "data" / "kernel.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
-            raise SwarmLockError(f"swarm lock already held: {path}") from e
+            raise KernelLockError(f"kernel lock already held: {path}") from e
         os.ftruncate(fd, 0)
         os.write(fd, f"{os.getpid()}\n".encode())
         yield path
@@ -203,6 +206,9 @@ def swarm_lock(lock_path: Path | None = None):
             fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
+
+
+swarm_lock = kernel_lock
 
 
 def fy_of(d: date) -> int:

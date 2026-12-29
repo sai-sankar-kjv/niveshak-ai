@@ -25,7 +25,7 @@ def test_home_lists_reports(client):
     assert c.get("/static/dashboard.js").status_code == 200
 
 
-def test_swarm_renders_date_nav_history(client, monkeypatch):
+def test_kernel_renders_date_nav_history(client, monkeypatch):
     from datetime import date
 
     c, _ = client
@@ -70,9 +70,11 @@ def test_swarm_renders_date_nav_history(client, monkeypatch):
         "halt_notice": "",
         "report_links": {},
     }
-    monkeypatch.setattr(web, "_swarm_page_context", lambda halt_notice="": fake_ctx)
-    r = c.get("/swarm")
-    assert r.status_code == 200 and '"2026-12-28"' in r.text and "swarm-nav-chart" in r.text
+    monkeypatch.setattr(web, "_kernel_page_context", lambda halt_notice="": fake_ctx)
+    r = c.get("/kernel")
+    assert r.status_code == 200 and '"2026-12-28"' in r.text and "kernel-nav-chart" in r.text
+    r_leg = c.get("/swarm", follow_redirects=False)
+    assert r_leg.status_code == 307 and r_leg.headers["location"] == "/kernel"
 
 
 def test_report_page_renders_memo(client):
@@ -332,22 +334,22 @@ def test_web_dashboard_track_isolation_prg_halt_accumulate_and_none_guards(tmp_p
     from niveshak.analytics.crowding import MomentumCrowdingReport, save_crowding
     from niveshak.config import get_settings
     from niveshak.data.cache import Store
+    from niveshak.kernel.cycle import PRIMARY_BOOK
+    from niveshak.kernel.store import BookStore
     from niveshak.models import Rating
     from niveshak.reports import render
-    from niveshak.swarm.cycle import PRIMARY_BOOK
-    from niveshak.swarm.store import BookStore
     from niveshak.web import app as web_mod
 
-    # 1. Track 1 personal reports/ vs Track 2 swarm_reports/ isolation + ACCUMULATE ON DIPS badge/count
+    # 1. Track 1 personal reports/ vs Track 2 kernel_reports/ isolation + ACCUMULATE ON DIPS badge/count
     rep_personal = tmp_path / "reports"
-    rep_swarm = tmp_path / "swarm_reports"
+    rep_kernel = tmp_path / "kernel_reports"
     (rep_personal / "2026-12-28").mkdir(parents=True)
-    (rep_swarm / "2026-12-28").mkdir(parents=True)
+    (rep_kernel / "2026-12-28").mkdir(parents=True)
 
     m_acc = render.load_memo(fixtures / "memo_TCS.json")
     m_acc.rating = Rating.ACCUMULATE
     (rep_personal / "2026-12-28" / "TCS.json").write_text(m_acc.model_dump_json())
-    shutil.copy(fixtures / "memo_TCS.json", rep_swarm / "2026-12-28" / "SWARM_ONLY.json")
+    shutil.copy(fixtures / "memo_TCS.json", rep_kernel / "2026-12-28" / "KERNEL_ONLY.json")
     save_crowding(
         rep_personal / "2026-12-28",
         MomentumCrowdingReport(
@@ -366,7 +368,7 @@ def test_web_dashboard_track_isolation_prg_halt_accumulate_and_none_guards(tmp_p
         fill_price=1000.0, fill_date=m_acc.as_of, stop_price=900.0, brokerage_rs=0.0,
     )
     bs.record_buy_fill(
-        PRIMARY_BOOK, symbol="SWARM_ONLY", industry="IT", qty=5,
+        PRIMARY_BOOK, symbol="KERNEL_ONLY", industry="IT", qty=5,
         fill_price=1000.0, fill_date=m_acc.as_of, stop_price=900.0, brokerage_rs=0.0,
     )
     bs.create_intent(
@@ -376,9 +378,9 @@ def test_web_dashboard_track_isolation_prg_halt_accumulate_and_none_guards(tmp_p
 
     s = get_settings()
     old_rep = s["reports_dir"]
-    old_sw_rep = s["swarm"]["reports_dir"]
+    old_k_rep = s["kernel"]["reports_dir"]
     s["reports_dir"] = str(rep_personal)
-    s["swarm"]["reports_dir"] = str(rep_swarm)
+    s["kernel"]["reports_dir"] = str(rep_kernel)
     monkeypatch.setattr("niveshak.data.service.get_service", lambda: type("S", (), {"store": st})())
     monkeypatch.setattr("niveshak.agents.graph.load_portfolio", lambda _p: {})
     try:
@@ -394,18 +396,18 @@ def test_web_dashboard_track_isolation_prg_halt_accumulate_and_none_guards(tmp_p
         assert r_pf.status_code == 200
         assert "Nonex" not in r_pf.text and "None / None" not in r_pf.text
 
-        # Swarm: links ONLY to Track 2 /swarm/reports/ (never Track 1 /reports/2026-12-28/TCS!) and ADD is green (`pill ok`)
-        r_sw = c.get("/swarm")
-        assert r_sw.status_code == 200
-        assert "/reports/2026-12-28/TCS" not in r_sw.text
-        assert "/swarm/reports/2026-12-28/SWARM_ONLY" in r_sw.text
-        assert 'pill ok">ADD' in r_sw.text
-        assert c.get("/swarm/reports/2026-12-28/SWARM_ONLY").status_code == 200
-        assert c.get("/swarm/reports/2026-12-28/TCS").status_code == 404
+        # Kernel: links ONLY to Track 2 /kernel/reports/ (never Track 1 /reports/2026-12-28/TCS!) and ADD is green (`pill ok`)
+        r_kw = c.get("/kernel")
+        assert r_kw.status_code == 200
+        assert "/reports/2026-12-28/TCS" not in r_kw.text
+        assert "/kernel/reports/2026-12-28/KERNEL_ONLY" in r_kw.text
+        assert 'pill ok">ADD' in r_kw.text
+        assert c.get("/kernel/reports/2026-12-28/KERNEL_ONLY").status_code == 200
+        assert c.get("/kernel/reports/2026-12-28/TCS").status_code == 404
 
-        # POST /swarm/halt returns 303 PRG redirect, halts primary book, and leaves sandbox_exp active!
-        r_halt = c.post("/swarm/halt", follow_redirects=False)
-        assert r_halt.status_code == 303 and r_halt.headers["location"].startswith("/swarm?halted=")
+        # POST /kernel/halt returns 303 PRG redirect, halts primary book, and leaves sandbox_exp active!
+        r_halt = c.post("/kernel/halt", follow_redirects=False)
+        assert r_halt.status_code == 303 and r_halt.headers["location"].startswith("/kernel?halted=")
         assert bs.get_book(PRIMARY_BOOK)["status"] == "halted"
         assert bs.get_book("sandbox_exp")["status"] == "active"
 
@@ -417,5 +419,5 @@ def test_web_dashboard_track_isolation_prg_halt_accumulate_and_none_guards(tmp_p
         assert "Halted book(s):" not in r_after.text
     finally:
         s["reports_dir"] = old_rep
-        s["swarm"]["reports_dir"] = old_sw_rep
+        s["kernel"]["reports_dir"] = old_k_rep
 

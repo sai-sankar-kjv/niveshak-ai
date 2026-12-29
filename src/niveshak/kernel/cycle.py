@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-"""Swarm daily cycle orchestration: post-close EOD data gate, two-stage Scout, decide, execute, doctor, digests."""
+"""Trading Kernel daily cycle orchestration: post-close EOD data gate, two-stage Scout, decide, execute, doctor, digests."""
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -20,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from niveshak.agents.graph import Pipeline
 from niveshak.agents.llm import ensure_ssl_cert_file, llm_ready
+from niveshak.analytics import risk as risk_mod
+from niveshak.analytics import technicals
 from niveshak.broker import (
     AuthExpiredError,
     Broker,
@@ -33,25 +36,154 @@ from niveshak.config import ROOT, get_settings
 from niveshak.data.cache import safe_cache_key
 from niveshak.data.providers.yahoo import NIFTY500
 from niveshak.data.service import DataService, get_service, prefilter_by_momentum
-from niveshak.models import InvestmentMemo, Rating
-from niveshak.swarm.risk import OrderProposal, RiskGuard
-from niveshak.swarm.scorecard import build_scorecard, compute_book_nav, load_scorecard_prices
-from niveshak.swarm.sentinel import Sentinel
-from niveshak.swarm.store import BookStore, SwarmLockError, swarm_lock
-from niveshak.swarm.strategy import (
+from niveshak.kernel.risk import OrderProposal, RiskGuard
+from niveshak.kernel.scorecard import build_scorecard, compute_book_nav, load_scorecard_prices
+from niveshak.kernel.sentinel import Sentinel
+from niveshak.kernel.store import BookStore, KernelLockError, kernel_lock
+from niveshak.kernel.strategy import (
+    KernelMomentumStrategy,
     RulesMomentumStrategy,
     StrategyContext,
-    SwarmMomentumStrategy,
 )
-from niveshak.swarm.trader import ExecutionSummary, Trader
-from niveshak.watch.notify import dispatch_markdown, load_dotenv, notify_failure
+from niveshak.kernel.trader import ExecutionSummary, Trader
+from niveshak.models import InvestmentMemo, Rating
+from niveshak.watch.notify import dispatch_markdown, flush_failed_alerts, load_dotenv, notify_failure
 
 log = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 
 PRIMARY_BOOK = "niveshak_swarm"
 SHADOW_BOOK = "rules_only"
-SWARM_REPORTS_DIR = ROOT / "data" / "swarm_reports"
+KERNEL_REPORTS_DIR = ROOT / "data" / "kernel_reports"
+SWARM_REPORTS_DIR = KERNEL_REPORTS_DIR
+
+PHASE1_LOCKED_RULES: dict[str, dict[str, Any]] = {
+    "ratings": {
+        "mode": "momentum_v2",
+        "momentum_pct_min": 80,
+        "momentum_universe": "nifty200",
+        "buy": 70,
+        "accumulate": 60,
+        "watchlist": 45,
+        "shadow_promoted": [],
+    },
+    "portfolio": {
+        "max_positions": 12,
+        "min_position_pct": 3.0,
+        "max_position_pct": 10.0,
+        "max_single_share_pct": 25.0,
+        "max_sector_pct": 25.0,
+        "max_trades_per_day": 0,
+        "audit_buys": False,
+        "exclude_human_review": False,
+        "ranking_metric": "momentum_12_1",
+        "regime_exposure": {"bull": 100, "neutral": 100, "correction": 100, "bear": 100},
+        "vix_high_threshold": 22.0,
+        "vix_high_multiplier": 1.0,
+        "ltcg_hysteresis_days": 0,
+        "ltcg_buffer_pct_min": 60,
+    },
+    "gates": {
+        "max_pledge_pct": 20,
+        "max_debt_to_equity": 1.5,
+        "min_interest_cover": 2,
+        "min_avg_traded_value_cr": 5,
+        "min_reward_risk": 2.0,
+        "max_forensic_severe": 2,
+        "min_circuit_band_pct": 5,
+        "ipo_lockin_cliff_days": 21,
+    },
+    "forensic": {
+        "min_ocf_to_pat_latest": 0.5,
+        "severe_ocf_to_pat_latest": 0.3,
+        "max_net_debt_rise_pct": 20,
+        "min_net_debt_rise_cr": 500,
+        "max_wc_days_rise_3y": 30,
+        "max_other_income_pct_pbt": 30,
+        "max_contingent_pct_networth": 50,
+    },
+    "risk": {
+        "capital": 500_000,
+        "risk_per_position_pct": 1.0,
+        "max_position_pct": 10,
+        "max_sector_pct": 25,
+        "max_stop_pct": 25,
+        "min_stop_pct": 6,
+    },
+    "weights": {
+        "fundamental": 0.40,
+        "technical": 0.35,
+        "macro_news": 0.25,
+    },
+    "tax": {
+        "stcg_rate": 0.20,
+        "ltcg_rate": 0.125,
+        "ltcg_exemption": 125_000,
+        "cess": 0.04,
+        "ltcg_min_holding_days": 366,
+        "stt_delivery": 0.001,
+        "other_costs_pct": 0.0006,
+    },
+}
+
+
+def _merge_dicts(base: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
+    out = copy.deepcopy(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge_dicts(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def isolate_kernel_settings(settings: dict | None = None) -> dict[str, Any]:
+    """Return a settings view for the Phase 1 Trading Kernel insulated from Track 1 rules/promotions/reports.
+
+    Any edits to core `ratings`, `portfolio`, `gates`, `forensic`, `risk`, `weights`, `learning`, or `reports_dir`
+    (including `niveshak promote <id>`) cannot alter Phase 1 Trading Kernel. Strategy rules come strictly from
+    `kernel.rules` + `PHASE1_LOCKED_RULES`.
+    """
+    raw = dict(settings or get_settings())
+    scfg = copy.deepcopy(raw.get("kernel") if raw.get("kernel") is not None else (raw.get("swarm") or {}))
+    rules = scfg.get("rules") if isinstance(scfg.get("rules"), dict) else {}
+
+    out: dict[str, Any] = {
+        "kernel": scfg,
+        "swarm": scfg,
+        "llm": {"max_adjustment": 5, **copy.deepcopy(raw.get("llm") or {})},
+        "providers": copy.deepcopy(raw.get("providers") or {}),
+        "cache_ttl_hours": copy.deepcopy(raw.get("cache_ttl_hours") or {}),
+        "valuation": copy.deepcopy(raw.get("valuation") or {}),
+        "research": copy.deepcopy(raw.get("research") or {}),
+        "watch": copy.deepcopy(raw.get("watch") or {}),
+        "learning": {"enabled": False},
+        "reports_dir": str(scfg.get("reports_dir") or KERNEL_REPORTS_DIR),
+        "report_format": "short",
+    }
+    if "database_url" in raw:
+        out["database_url"] = raw["database_url"]
+
+    for sec in ("ratings", "portfolio", "gates", "forensic", "risk", "weights"):
+        out[sec] = _merge_dicts(PHASE1_LOCKED_RULES[sec], rules.get(sec) if isinstance(rules, dict) else None)
+    # Tax comes from statutory config when provided, falling back to Phase 1 defaults for isolated/minimal configs.
+    out["tax"] = _merge_dicts(PHASE1_LOCKED_RULES["tax"], raw.get("tax") if isinstance(raw.get("tax"), dict) else None)
+
+    # Keep universe & portfolio/risk caps anchored to `kernel.*`.
+    if not (isinstance(rules.get("ratings"), dict) and "momentum_universe" in rules["ratings"]):
+        out["ratings"]["momentum_universe"] = str(scfg.get("universe") or out["ratings"]["momentum_universe"])
+    for cap_key in ("max_positions", "min_position_pct", "max_position_pct", "max_single_share_pct", "max_sector_pct"):
+        if scfg.get(cap_key) is not None:
+            out["portfolio"][cap_key] = scfg[cap_key]
+    if scfg.get("capital") is not None:
+        out["risk"]["capital"] = scfg["capital"]
+    for risk_cap in ("max_position_pct", "max_sector_pct"):
+        if scfg.get(risk_cap) is not None:
+            out["risk"][risk_cap] = scfg[risk_cap]
+    return out
+
+
+isolate_swarm_settings = isolate_kernel_settings
 
 
 class DataGateResult(BaseModel):
@@ -84,7 +216,7 @@ def next_trading_day(from_date: date, holidays: set[date] | None = None) -> date
 
 
 def is_decide_blocked_window(now_ist: datetime) -> bool:
-    """Block `swarm decide` from 08:30 to 16:30 IST so late wake runs never block 09:30 execute or read intraday bars."""
+    """Block `kernel decide` from 08:30 to 16:30 IST so late wake runs never block 09:30 execute or read intraday bars."""
     if now_ist.weekday() >= 5:
         return False
     hm = (now_ist.hour, now_ist.minute)
@@ -128,14 +260,16 @@ def run_universe_scan(
     research_buys: bool = False,
     reports_dir: str | Path | None = None,
     persist_shared_state: bool = True,
+    settings: dict | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple[list[tuple[InvestmentMemo, str | None]], list[str]]:
-    """Reusable universe scan loop shared by `niveshak scan` and `swarm decide` (never auto-loads portfolio.yaml)."""
+    """Reusable universe scan loop shared by `niveshak scan` and `kernel decide` (never auto-loads portfolio.yaml)."""
     pipe = Pipeline(
         service=ds,
         checkpoint=False,
         reports_dir=reports_dir,
         persist_shared_state=persist_shared_state,
+        settings=settings,
     )
     rows: list[tuple[InvestmentMemo, str | None]] = []
     failures: list[str] = []
@@ -292,8 +426,8 @@ def _latest_index_close(ds: DataService, ticker: str) -> float | None:
     return None
 
 
-def _ensure_phase1_books(bs: BookStore, swarm_cfg: dict, *, broker_cash: float | None = None) -> None:
-    target = float(swarm_cfg.get("capital", 500_000.0))
+def _ensure_phase1_books(bs: BookStore, kernel_cfg: dict, *, broker_cash: float | None = None) -> None:
+    target = float(kernel_cfg.get("capital", 500_000.0))
     cap = min(target, float(broker_cash)) if (broker_cash is not None and broker_cash > 0) else target
     bs.ensure_book(PRIMARY_BOOK, kind="megabull", strategy_id="swarm_momentum_v2", initial_capital=cap)
     bs.ensure_book(SHADOW_BOOK, kind="sim", strategy_id="rules_momentum_v2", initial_capital=cap)
@@ -307,8 +441,8 @@ def run_doctor(
 ) -> dict[str, Any]:
     """Read-only readiness check: auth, key age, clean account, Nifty 200 1-to-1 symbol mapping, and live LTP."""
     _init_env()
-    s = settings or get_settings()
-    scfg = s.get("swarm") or {}
+    s = isolate_kernel_settings(settings)
+    scfg = s.get("kernel") or {}
     ds = ds or get_service()
     bs = BookStore(ds.store)
     out: dict[str, Any] = {"ok": False, "checks": {}, "warnings": []}
@@ -343,12 +477,12 @@ def run_doctor(
         "ok": cap_ok,
         "broker_total_cash": bal.total_cash,
         "broker_available_cash": bal.available_cash,
-        "swarm_target_capital": target_cap,
+        "kernel_target_capital": target_cap,
     }
     if bal.available_cash > target_cap:
         out["warnings"].append(
-            f"MegaBull balance Rs {bal.available_cash:,.0f} exceeds swarm capital cap Rs {target_cap:,.0f}; "
-            "swarm will cap deployment to its own Rs 5,00,000 book ledger."
+            f"MegaBull balance Rs {bal.available_cash:,.0f} exceeds kernel capital cap Rs {target_cap:,.0f}; "
+            "kernel will cap deployment to its own Rs 5,00,000 book ledger."
         )
 
     # Clean account check before first start (filters qty == 0 closed-today rows cleanly!).
@@ -433,13 +567,16 @@ def format_cycle_digest(title: str, lines: list[str], alerts: list[str], scoreca
     return "\n".join(out)
 
 
-def _dispatch_swarm_digest(title: str, body: str, settings: dict) -> dict[str, tuple[bool, str]]:
+def _dispatch_kernel_digest(title: str, body: str, settings: dict) -> dict[str, tuple[bool, str]]:
     wcfg = dict(settings.get("watch") or {})
-    # Telegram is always enabled as the primary swarm delivery channel.
+    # Telegram is always enabled as the primary kernel delivery channel.
     ch = dict(wcfg.get("channels") or {})
     ch.setdefault("telegram", True)
     wcfg["channels"] = ch
     return dispatch_markdown(title, body, wcfg)
+
+
+_dispatch_swarm_digest = _dispatch_kernel_digest
 
 
 def _collect_llm_alerts(
@@ -552,33 +689,32 @@ def run_decide(
         s = settings or get_settings()
         wcfg = s.get("watch") or {}
         if not force and is_decide_blocked_window(now_ist):
-            reason = f"refusing `swarm decide` during blocked window 08:30-16:30 IST ({now_ist:%H:%M} IST)"
+            reason = f"refusing `kernel decide` during blocked window 08:30-16:30 IST ({now_ist:%H:%M} IST)"
             if notify and not dry_run:
-                notify_failure("swarm decide", reason, watch_cfg=wcfg)
+                notify_failure("kernel decide", reason, watch_cfg=wcfg)
             return {"ok": False, "skipped": True, "reason": reason}
 
-        with swarm_lock(lock_path):
+        with kernel_lock(lock_path):
             return _run_decide_locked(
                 ds=ds, broker=broker, settings=s, now_ist=now_ist,
                 dry_run=dry_run, use_llm=use_llm, notify=notify,
                 reviewer_fn=reviewer_fn, deep_auditor=deep_auditor,
             )
-    except SwarmLockError as e:
+    except KernelLockError as e:
         if notify and not dry_run:
             notify_failure(
-                "swarm decide", "Skipped — another swarm process holds swarm.lock",
+                "kernel decide", "Skipped — another kernel process holds kernel.lock",
                 detail=str(e), watch_cfg=wcfg,
             )
         raise
     except BrokerError as e:
         msg = f"MegaBull broker error ({type(e).__name__}): {e}"
-        if notify and not dry_run:
-            notify_failure("swarm decide", msg, watch_cfg=wcfg)
-        return {"ok": False, "error": str(e), "alerts": [msg]}
+        delivery = notify_failure("kernel decide", msg, watch_cfg=wcfg) if (notify and not dry_run) else {}
+        return {"ok": False, "error": str(e), "alerts": [msg], "delivery": delivery}
     except Exception as e:
         if notify and not dry_run:
             notify_failure(
-                "swarm decide", f"Unhandled {type(e).__name__}: {e}",
+                "kernel decide", f"Unhandled {type(e).__name__}: {e}",
                 detail=traceback.format_exc()[-1400:], watch_cfg=wcfg,
             )
         raise
@@ -597,12 +733,12 @@ def _run_decide_locked(
     deep_auditor,
 ) -> dict[str, Any]:
     today = now_ist.date()
-    s = settings
-    scfg = s.get("swarm") or {}
-    pcfg = s.get("portfolio") or {}
-    tcfg = s.get("tax") or {}
-    lcfg = s.get("llm") or {}
-    wcfg = s.get("watch") or {}
+    s = isolate_kernel_settings(settings)
+    scfg = s["kernel"]
+    pcfg = s["portfolio"]
+    tcfg = s["tax"]
+    lcfg = s["llm"]
+    wcfg = s["watch"]
     holidays = parse_holidays(scfg)
 
     ds = ds or get_service()
@@ -631,9 +767,12 @@ def _run_decide_locked(
         if not dry_run:
             bs.set_book_status(PRIMARY_BOOK, "halted", f"401 API key expired: {e}")
         alerts.append(f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted ({e})")
-        if notify and not dry_run:
-            notify_failure("swarm decide", f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted", detail=str(e), watch_cfg=wcfg)
-        return {"ok": False, "auth_expired": True, "alerts": alerts}
+        delivery = (
+            notify_failure("kernel decide", f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted", detail=str(e), watch_cfg=wcfg)
+            if (notify and not dry_run)
+            else {}
+        )
+        return {"ok": False, "auth_expired": True, "alerts": alerts, "delivery": delivery}
 
     # 2. Check post-close EOD 90% Data Gate over Nifty 200 (plus any open held symbols)
     uni_name = str(scfg.get("universe", "nifty200"))
@@ -655,7 +794,7 @@ def _run_decide_locked(
     }
     stale_set = set(gate.stale_symbols)
 
-    # 3. Determine whether rebalance is due per book (honoring swarm.rebalance_cadence & book status!)
+    # 3. Determine whether rebalance is due per book (honoring kernel.rebalance_cadence & book status!)
     cadence = str(scfg.get("rebalance_cadence", "monthly"))
     period_key = _rebalance_period_key(latest_session, cadence)
     p_book = bs.get_book(PRIMARY_BOOK)
@@ -676,7 +815,65 @@ def _run_decide_locked(
         f"rebalance={'DUE' if rebalance_due else 'no'} ({cadence}, {period_key})"
     )
 
-    # 4. Run Sentinel exits on both books (with corp_actions split/bonus freeze protection)
+    # 4. Sync post-close momentum_universe + scan held holdings deterministically BEFORE Sentinel
+    #    so Sentinel always trails stops upward and enforces daily AVOID governance vetoes!
+    max_del = int(scfg.get("max_delay_sessions", 2))
+    delayed_syms = [r["symbol"] for r in bs.active_delayed_symbols(PRIMARY_BOOK, max_delays=max_del)]
+    kernel_rep_dir = Path(scfg.get("reports_dir") or KERNEL_REPORTS_DIR)
+    p_nav = compute_book_nav(bs, PRIMARY_BOOK, current_prices, tax_cfg=tcfg)["raw_nav"]
+    ref_uni = str(s["ratings"].get("momentum_universe", uni_name))
+    mom_ser = pd.Series(dtype=float)
+
+    if held_all or rebalance_due or delayed_syms:
+        cand_moms = {}
+        for sym in uni_syms:
+            df = prices_map.get(sym)
+            if df is not None and len(df) >= 254:
+                c = df["Close"]
+                cand_moms[sym] = float((c.iloc[-22] / c.iloc[-253] - 1.0) * 100.0)
+        mom_ser = pd.Series(cand_moms, dtype=float)
+        # Keep Pipeline's momentum_universe reference distribution 100% aligned with validated post-close EOD bars.
+        if gate.passed and len(mom_ser) >= 50 and ref_uni.lower() == uni_name.lower():
+            ds.store.put(
+                safe_cache_key("momentum", ref_uni), "momentum", "kernel:eod_gate", mom_ser, latest_session
+            )
+        elif gate.passed and hasattr(ds, "momentum_universe"):
+            try:
+                ds.momentum_universe(ref_uni, refresh=True)
+            except TypeError:
+                ds.momentum_universe(ref_uni)
+
+    held_rows: list[tuple[InvestmentMemo, str | None]] = []
+    held_fails: list[str] = []
+    held_attempted: set[str] = set()
+    if held_all:
+        held_rows, held_fails = run_universe_scan(
+            held_all,
+            ds=ds,
+            capital=p_nav,
+            llm=False,
+            reports_dir=kernel_rep_dir,
+            persist_shared_state=False,
+            settings=s,
+        )
+        held_attempted = set(held_all)
+
+    held_memos_map = {m.symbol: m for m, _ in held_rows}
+    fallback_stops: dict[str, float] = {}
+    for sym in held_all:
+        if sym in held_memos_map or sym in stale_set:
+            continue
+        df = prices_map.get(sym)
+        if isinstance(df, pd.DataFrame) and len(df) >= 60 and pd.notna(df["Close"].iloc[-1]):
+            try:
+                tf = technicals.analyze(df)
+                px = float(tf.metrics["price"])
+                st_px, _ = risk_mod.stop_loss(px, tf.metrics, s["risk"])
+                fallback_stops[sym] = st_px
+            except Exception:  # noqa: BLE001 - missing/partial price bars keep prior stop
+                pass
+
+    # 5. Run Sentinel exits & trailing stops on both books (with corp_actions split/bonus freeze protection)
     def _corp_actions(sym: str) -> list[dict]:
         if hasattr(ds, "corporate_actions"):
             env = ds.corporate_actions(sym)
@@ -691,41 +888,26 @@ def _run_decide_locked(
     sentinel = Sentinel(bs, scfg)
     sent_primary = sentinel.check_book(
         PRIMARY_BOOK, today=latest_session, prices_map=prices_map,
-        announcements_fn=_announcements, corp_actions_fn=_corp_actions, stale_symbols=stale_set,
+        memos_map=held_memos_map, fallback_stops=fallback_stops,
+        announcements_fn=_announcements, corp_actions_fn=_corp_actions,
+        stale_symbols=stale_set, dry_run=dry_run,
     )
     sent_shadow = sentinel.check_book(
         SHADOW_BOOK, today=latest_session, prices_map=prices_map,
-        announcements_fn=_announcements, corp_actions_fn=_corp_actions, stale_symbols=stale_set,
+        memos_map=held_memos_map, fallback_stops=fallback_stops,
+        announcements_fn=_announcements, corp_actions_fn=_corp_actions,
+        stale_symbols=stale_set, dry_run=dry_run,
     )
+    if sent_primary.trailed_stops:
+        lines.append(f"Sentinel trailing stops raised: {', '.join(sent_primary.trailed_stops)}")
     alerts.extend(sent_primary.alerts)
 
-    # 5. Two-stage Scout: sync post-close momentum_universe cache from validated EOD prices_map, then scan finalists
-    max_del = int(scfg.get("max_delay_sessions", 2))
-    delayed_syms = [r["symbol"] for r in bs.active_delayed_symbols(PRIMARY_BOOK, max_delays=max_del)]
+    # 6. Two-stage Scout: scan remaining finalists on rebalance / delayed-buy sessions (never re-scanning held_all)
     memos: list[InvestmentMemo] = []
     if rebalance_due or delayed_syms:
-        cand_moms = {}
-        for sym in uni_syms:
-            df = prices_map.get(sym)
-            if df is not None and len(df) >= 254:
-                c = df["Close"]
-                cand_moms[sym] = float((c.iloc[-22] / c.iloc[-253] - 1.0) * 100.0)
-        mom_ser = pd.Series(cand_moms, dtype=float)
-        # Keep Pipeline's momentum_universe reference distribution 100% aligned with validated post-close EOD bars.
-        ref_uni = str(s.get("ratings", {}).get("momentum_universe", uni_name))
-        if len(mom_ser) >= 50 and ref_uni.lower() == uni_name.lower():
-            ds.store.put(
-                safe_cache_key("momentum", ref_uni), "momentum", "swarm:eod_gate", mom_ser, latest_session
-            )
-        elif hasattr(ds, "momentum_universe") and gate.passed:
-            try:
-                ds.momentum_universe(ref_uni, refresh=True)
-            except TypeError:
-                ds.momentum_universe(ref_uni)
-
         must_include = list(dict.fromkeys(held_all + delayed_syms))
         if rebalance_due and len(uni_syms) > 20 and len(mom_ser) > 0:
-            cutoff = max(0.0, float(s.get("ratings", {}).get("momentum_pct_min", 80.0)) - 5.0)
+            cutoff = max(0.0, float(s["ratings"].get("momentum_pct_min", 80.0)) - 5.0)
             finalists, dropped = prefilter_by_momentum(
                 uni_syms, mom_ser, mom_ser, cutoff_pct=cutoff, must_include=must_include
             )
@@ -735,23 +917,32 @@ def _run_decide_locked(
         else:
             finalists = must_include
 
-        swarm_rep_dir = Path(scfg.get("reports_dir") or SWARM_REPORTS_DIR)
-        p_nav = compute_book_nav(bs, PRIMARY_BOOK, current_prices, tax_cfg=tcfg)["raw_nav"]
-        scan_rows, scan_fails = run_universe_scan(
-            finalists,
-            ds=ds,
-            capital=p_nav,
-            llm=False,
-            reports_dir=swarm_rep_dir,
-            persist_shared_state=False,
-        )
-        memos = [m for m, _ in scan_rows]
+        remaining_finalists = [sym for sym in finalists if sym not in held_attempted]
+        rest_rows: list[tuple[InvestmentMemo, str | None]] = []
+        rest_fails: list[str] = []
+        if remaining_finalists:
+            rest_rows, rest_fails = run_universe_scan(
+                remaining_finalists,
+                ds=ds,
+                capital=p_nav,
+                llm=False,
+                reports_dir=kernel_rep_dir,
+                persist_shared_state=False,
+                settings=s,
+            )
+        dedup_memos: dict[str, InvestmentMemo] = {}
+        for m, _ in held_rows + rest_rows:
+            dedup_memos[m.symbol] = m
+        memos = list(dedup_memos.values())
+        scan_fails = held_fails + rest_fails
         if scan_fails:
             lines.append(f"Scout scan warnings: {len(scan_fails)} symbol(s) failed deterministic analysis")
             alerts.append(f"Scout scan failed on {len(scan_fails)}/{len(finalists)} finalist(s): {scan_fails[0][:180]}")
+    elif held_fails:
+        lines.append(f"Sentinel held-stock scan warnings: {len(held_fails)} symbol(s) failed deterministic analysis")
+        alerts.append(f"Sentinel held scan failed on {len(held_fails)}/{len(held_all)} stock(s): {held_fails[0][:180]}")
 
-    # 6. Build deep auditor (isolated to data/swarm_reports/, persist_shared_state=False)
-    swarm_rep_dir = Path(scfg.get("reports_dir") or SWARM_REPORTS_DIR)
+    # 7. Build deep auditor (isolated to data/kernel_reports/, persist_shared_state=False, locked Phase 1 settings)
     auditor_warnings: list[str] = []
     shadow_auditor_warnings: list[str] = []
 
@@ -763,8 +954,9 @@ def _run_decide_locked(
             pipe = Pipeline(
                 service=ds,
                 checkpoint=False,
-                reports_dir=swarm_rep_dir,
+                reports_dir=kernel_rep_dir,
                 persist_shared_state=False,
+                settings=s,
             )
             memo_out = pipe.run(sym, capital=cap, portfolio=pf, llm=True, research=True)["memo"]
             for mw in memo_out.warnings:
@@ -777,19 +969,19 @@ def _run_decide_locked(
     auditor = _make_auditor(auditor_warnings)
     risk_guard = RiskGuard(bs, scfg)
 
-    # 7. Propose + RiskGuard + Persist real intents FIRST (never block real orders behind shadow candidate audits!)
-    primary_strat = SwarmMomentumStrategy()
+    # 8. Propose + RiskGuard + Persist real intents FIRST (never block real orders behind shadow candidate audits!)
+    primary_strat = KernelMomentumStrategy()
     shadow_strat = RulesMomentumStrategy()
 
     p_out = primary_strat.propose(StrategyContext(
         book_id=PRIMARY_BOOK, as_of=latest_session, memos=memos, current_prices=current_prices,
-        rebalance_due=p_rebal_due, portfolio_cfg=pcfg, tax_cfg=tcfg, swarm_cfg=scfg, llm_cfg=lcfg,
+        rebalance_due=p_rebal_due, portfolio_cfg=pcfg, tax_cfg=tcfg, kernel_cfg=scfg, llm_cfg=lcfg,
         book_store=bs, deep_auditor=auditor, reviewer_fn=reviewer_fn, use_llm=use_llm,
         sentinel_exits={e.symbol for e in sent_primary.exits},
     ))
     s_out = shadow_strat.propose(StrategyContext(
         book_id=SHADOW_BOOK, as_of=latest_session, memos=memos, current_prices=current_prices,
-        rebalance_due=s_rebal_due, portfolio_cfg=pcfg, tax_cfg=tcfg, swarm_cfg=scfg, llm_cfg=lcfg,
+        rebalance_due=s_rebal_due, portfolio_cfg=pcfg, tax_cfg=tcfg, kernel_cfg=scfg, llm_cfg=lcfg,
         book_store=bs, use_llm=False,
         sentinel_exits={e.symbol for e in sent_shadow.exits},
     ))
@@ -842,7 +1034,7 @@ def _run_decide_locked(
             shadow_decs, shadow_warns = primary_strat.review_unallocated_candidates(
                 StrategyContext(
                     book_id=PRIMARY_BOOK, as_of=latest_session, memos=memos, current_prices=current_prices,
-                    rebalance_due=True, portfolio_cfg=pcfg, tax_cfg=tcfg, swarm_cfg=scfg, llm_cfg=lcfg,
+                    rebalance_due=True, portfolio_cfg=pcfg, tax_cfg=tcfg, kernel_cfg=scfg, llm_cfg=lcfg,
                     book_store=bs, deep_auditor=_make_auditor(shadow_auditor_warnings),
                     reviewer_fn=reviewer_fn, use_llm=True,
                     sentinel_exits={e.symbol for e in sent_primary.exits},
@@ -903,9 +1095,10 @@ def _run_decide_locked(
         ds, bs, extra_prices=current_prices,
         horizon_days=int(scfg.get("attribution_horizon_days", 90)), today=latest_session,
     )
-    sc = build_scorecard(bs, current_prices=sc_prices, swarm_cfg=scfg, tax_cfg=tcfg, today=latest_session)
-    digest = format_cycle_digest(f"Niveshak Swarm Decide ({latest_session})", lines, alerts, sc)
-    delivery = _dispatch_swarm_digest(f"Swarm Decide ({latest_session})", digest, s) if (notify and not dry_run) else {}
+    sc = build_scorecard(bs, current_prices=sc_prices, kernel_cfg=scfg, tax_cfg=tcfg, today=latest_session)
+    digest = format_cycle_digest(f"Niveshak Kernel Decide ({latest_session})", lines, alerts, sc)
+    delivery = _dispatch_kernel_digest(f"Kernel Decide ({latest_session})", digest, s) if (notify and not dry_run) else {}
+    flushed = flush_failed_alerts() if (notify and not dry_run) else {"sent": 0, "remaining": 0}
     if not dry_run:
         bs.set_state("last_decide_at", now_ist.isoformat())
 
@@ -924,6 +1117,7 @@ def _run_decide_locked(
         "scorecard": sc,
         "digest": digest,
         "delivery": delivery,
+        "flushed_alerts": flushed.get("sent", 0),
     }
 
 
@@ -946,27 +1140,26 @@ def run_execute(
     try:
         s = settings or get_settings()
         wcfg = s.get("watch") or {}
-        with swarm_lock(lock_path):
+        with kernel_lock(lock_path):
             return _run_execute_locked(
                 ds=ds, broker=broker, settings=s, now_ist=now_ist,
                 dry_run=dry_run, notify=notify, force_window=force_window,
             )
-    except SwarmLockError as e:
+    except KernelLockError as e:
         if notify and not dry_run:
             notify_failure(
-                "swarm execute", "Skipped — another swarm process holds swarm.lock",
+                "kernel execute", "Skipped — another kernel process holds kernel.lock",
                 detail=str(e), watch_cfg=wcfg,
             )
         raise
     except BrokerError as e:
         msg = f"MegaBull broker error ({type(e).__name__}): {e}"
-        if notify and not dry_run:
-            notify_failure("swarm execute", msg, watch_cfg=wcfg)
-        return {"ok": False, "error": str(e), "alerts": [msg]}
+        delivery = notify_failure("kernel execute", msg, watch_cfg=wcfg) if (notify and not dry_run) else {}
+        return {"ok": False, "error": str(e), "alerts": [msg], "delivery": delivery}
     except Exception as e:
         if notify and not dry_run:
             notify_failure(
-                "swarm execute", f"Unhandled {type(e).__name__}: {e}",
+                "kernel execute", f"Unhandled {type(e).__name__}: {e}",
                 detail=traceback.format_exc()[-1400:], watch_cfg=wcfg,
             )
         raise
@@ -983,10 +1176,10 @@ def _run_execute_locked(
     force_window: bool,
 ) -> dict[str, Any]:
     today = now_ist.date()
-    s = settings
-    scfg = s.get("swarm") or {}
-    tcfg = s.get("tax") or {}
-    wcfg = s.get("watch") or {}
+    s = isolate_kernel_settings(settings)
+    scfg = s["kernel"]
+    tcfg = s["tax"]
+    wcfg = s["watch"]
     holidays = parse_holidays(scfg)
 
     ds = ds or get_service()
@@ -998,15 +1191,18 @@ def _run_execute_locked(
         if not dry_run:
             bs.set_book_status(PRIMARY_BOOK, "halted", f"401 API key missing/expired: {e}")
         alerts = [f"CRITICAL: MegaBull auth failed — {PRIMARY_BOOK} halted ({e})"]
-        if notify and not dry_run:
+        delivery = (
             notify_failure(
-                "swarm execute", f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted",
+                "kernel execute", f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted",
                 detail=str(e), watch_cfg=wcfg,
             )
-        return {"ok": False, "auth_expired": True, "alerts": alerts}
+            if (notify and not dry_run)
+            else {}
+        )
+        return {"ok": False, "auth_expired": True, "alerts": alerts, "delivery": delivery}
 
     # 1. Execute primary MegaBull book
-    p_trader = Trader(bs, brk, swarm_cfg=scfg, tax_cfg=tcfg)
+    p_trader = Trader(bs, brk, kernel_cfg=scfg, tax_cfg=tcfg)
     p_sum: ExecutionSummary = p_trader.execute_book(
         PRIMARY_BOOK, now_ist=now_ist, dry_run=dry_run, holidays=holidays, force_window=force_window
     )
@@ -1095,7 +1291,7 @@ def _run_execute_locked(
             market_open=not p_sum.market_closed,
             existing_holdings=s_lots,
         )
-        s_trader = Trader(bs, sim_brk, swarm_cfg=scfg, tax_cfg=tcfg)
+        s_trader = Trader(bs, sim_brk, kernel_cfg=scfg, tax_cfg=tcfg)
         s_sum = s_trader.execute_book(
             SHADOW_BOOK, now_ist=now_ist, dry_run=dry_run, holidays=holidays,
             shared_ltps=shared_ltps, force_window=force_window,
@@ -1105,7 +1301,7 @@ def _run_execute_locked(
     if p_sum.expired_stale > 0:
         alerts.append(f"{p_sum.expired_stale} queued order intent(s) expired unexecuted before {today}")
     if p_sum.skipped_buys > 0:
-        alerts.append(f"{p_sum.skipped_buys} buy order(s) skipped (gap/cash/frozen/cap — see `niveshak swarm book`)")
+        alerts.append(f"{p_sum.skipped_buys} buy order(s) skipped (gap/cash/frozen/cap — see `niveshak kernel book`)")
     if p_sum.skipped_reason and "halted" in p_sum.skipped_reason.lower():
         pending_today = bs.list_intents(PRIMARY_BOOK, statuses=["PLANNED"], session_date=today)
         if pending_today:
@@ -1140,19 +1336,20 @@ def _run_execute_locked(
         ds, bs, extra_prices=shared_ltps,
         horizon_days=int(scfg.get("attribution_horizon_days", 90)), today=today,
     )
-    sc = build_scorecard(bs, current_prices=sc_prices, swarm_cfg=scfg, tax_cfg=tcfg, today=today)
-    digest = format_cycle_digest(f"Niveshak Swarm Execute ({today} {now_ist:%H:%M} IST)", lines, alerts, sc)
+    sc = build_scorecard(bs, current_prices=sc_prices, kernel_cfg=scfg, tax_cfg=tcfg, today=today)
+    digest = format_cycle_digest(f"Niveshak Kernel Execute ({today} {now_ist:%H:%M} IST)", lines, alerts, sc)
     if p_sum.auth_expired and notify and not dry_run:
         delivery = notify_failure(
-            "swarm execute", f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted",
+            "kernel execute", f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted",
             detail="; ".join(alerts), watch_cfg=wcfg,
         )
     else:
         delivery = (
-            _dispatch_swarm_digest(f"Swarm Execute ({today})", digest, s)
+            _dispatch_kernel_digest(f"Kernel Execute ({today})", digest, s)
             if (notify and not dry_run and had_activity)
             else {}
         )
+    flushed = flush_failed_alerts() if (notify and not dry_run) else {"sent": 0, "remaining": 0}
     if not dry_run:
         bs.set_state("last_execute_at", now_ist.isoformat())
 
@@ -1166,4 +1363,5 @@ def _run_execute_locked(
         "scorecard": sc,
         "digest": digest,
         "delivery": delivery,
+        "flushed_alerts": flushed.get("sent", 0),
     }

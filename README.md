@@ -4,7 +4,7 @@
 
 > **Disclaimer:** Research and paper-trading software only. Niveshak is **not** investment advice, does **not** connect to any real-money broker, and its author is **not** a SEBI-registered investment adviser or research analyst. Tax figures are estimates and ignore individual circumstances.
 
-A multi-agent equity research and autonomous paper-trading framework for **Indian equities (NSE/BSE)** — currently positional delivery trading, with a timeframe-agnostic kernel built for autonomous traders. It does not support intraday trading or F&O, and it never connects to or places orders on any real-money broker. An optional autonomous **paper-trading swarm** (`niveshak swarm`) executes virtual-money CNC orders on the [MegaBull](https://megabull.in) simulator alongside a rules-only shadow book to measure live performance before real capital is ever considered.
+A multi-agent equity research and autonomous paper-trading framework for **Indian equities (NSE/BSE)** — currently positional delivery trading, with a timeframe-agnostic kernel built for autonomous traders. It does not support intraday trading or F&O, and it never connects to or places orders on any real-money broker. An optional autonomous **Trading Kernel** (`niveshak kernel`) executes virtual-money CNC orders on the [MegaBull](https://megabull.in) simulator alongside a rules-only shadow book to measure live performance before real capital is ever considered.
 
 Four core agents run on LangGraph, and every number they discuss is computed in Python:
 
@@ -38,9 +38,9 @@ This repository maintains three strictly isolated tracks so experimental changes
 
 | Track | Files / Books | Broker | Purpose & Isolation Rule |
 |---|---|---|---|
-| **1. Real Personal Portfolio** | `portfolio.yaml` (gitignored), `reports/`, `niveshak watch` / `scan` / `allocate` | None (manual execution) | Your actual holdings & alerts. **Never** read or written by the swarm or sandbox. |
-| **2. Phase 1 Paper Swarm** | `config/settings.yaml → swarm:`, `data/swarm_reports/`, books `niveshak_swarm` & `rules_only` | `MegaBullBroker` (virtual money) + `SimBroker` | Locked Phase 1 rules building a clean 6–12 month live paper track record. **Do not tweak rules mid-run** or you reset the clock. |
-| **3. Sandbox Experiments** | [sandbox/](sandbox/) (tracked in git), `data/sandbox/` (gitignored scratch DBs), `SimBroker` books prefixed `sandbox_*` | **`SimBroker` only** | Test all new strategy ideas, alternative Reviewer prompts, and Phase 2 free-roaming AI traders here. Never use `MegaBullBroker` in `sandbox/`. |
+| **1. Real Personal Portfolio** | `portfolio.yaml` (gitignored), `reports/`, `niveshak watch` / `scan` / `allocate` | None (manual execution) | Your actual holdings & alerts. **Never** read or written by the trading kernel or sandbox. |
+| **2. Phase 1 Paper Kernel** | `config/settings.yaml → kernel:`, `data/kernel_reports/`, books `niveshak_swarm` & `rules_only` | `MegaBullBroker` (virtual money) + `SimBroker` | Locked Phase 1 rules (`kernel.rules`) building a clean 6–12 month live paper track record. **Do not tweak rules mid-run** or you reset the clock. |
+| **3. Sandbox Experiments** | [sandbox/](sandbox/) (tracked in git), `data/sandbox/` (gitignored scratch DBs), `SimBroker` books prefixed `sandbox_*` | **`SimBroker` only** | Test all new strategy ideas, alternative Reviewer prompts, and Phase 2 free-roaming AI traders/swarms here. Never use `MegaBullBroker` in `sandbox/`. |
 
 ## Setup
 
@@ -81,25 +81,25 @@ uv run niveshak schedule status                                         # check 
 uv run niveshak review                          # mark signals to market, run post-mortems, check drift, autonomy readiness
 uv run niveshak learn                           # 3-tier closed-loop learning: lessons, calibration, shadow challengers
 uv run niveshak promote <id>                    # apply an approved HITL challenger proposal (`niveshak reject <id>` to dismiss, `rollback <id>` to undo)
-uv run niveshak swarm doctor                    # read-only MegaBull auth, key age, clean account & Nifty 200 coverage check
-uv run niveshak swarm decide --dry-run          # preview evening swarm decision cycle (Data Gate, Sentinel, monthly rebalance & Reviewer)
-uv run niveshak swarm execute --dry-run         # preview morning execution cycle (09:20-15:15 IST, sells first, 3% gap-skip)
-uv run niveshak swarm status                    # multi-book dual NAV, Nifty 500 & MOMENTUM.NS comparison, Reviewer attribution & scorecard
-uv run niveshak swarm decisions                 # inspect all Reviewer verdicts (`--selected-only` for allocated picks only)
-uv run niveshak swarm halt                      # kill switch: stop all swarm orders immediately (`swarm resume` is CLI-only)
-uv run niveshak swarm schedule install          # schedule Mon-Fri 20:00 decide + 09:30/11:00/14:00 execute LaunchAgents
+uv run niveshak kernel doctor                    # read-only MegaBull auth, key age, clean account & Nifty 200 coverage check
+uv run niveshak kernel decide --dry-run          # preview evening Trading Kernel decision cycle (Data Gate, Sentinel, monthly rebalance & Reviewer)
+uv run niveshak kernel execute --dry-run         # preview morning execution cycle (09:20-15:15 IST, sells first, 3% gap-skip)
+uv run niveshak kernel status                    # multi-book dual NAV, Nifty 500 & MOMENTUM.NS comparison, Reviewer attribution & scorecard
+uv run niveshak kernel decisions                 # inspect all Reviewer verdicts (`--selected-only` for allocated picks only)
+uv run niveshak kernel halt                      # kill switch: stop all kernel orders immediately (`kernel resume` is CLI-only)
+uv run niveshak kernel schedule install          # schedule Mon-Fri 20:00 decide + 09:30/11:00/14:00 execute LaunchAgents
 ```
 
-## Autonomous Paper-Trading Swarm (`niveshak swarm`) & Sandbox (`sandbox/`)
+## Autonomous Trading Kernel (`niveshak kernel`) & Sandbox (`sandbox/`)
 
-An optional multi-book Trading Kernel (`src/niveshak/broker/`, `src/niveshak/swarm/`) runs unattended paper trading on the free [MegaBull](https://megabull.in) simulator (`https://api.megabull.in`, virtual money only; zero real-money broker code exists in this repo):
+An optional multi-book Trading Kernel (`src/niveshak/broker/`, `src/niveshak/kernel/`) runs unattended paper trading on the free [MegaBull](https://megabull.in) simulator (`https://api.megabull.in`, virtual money only; zero real-money broker code exists in this repo):
 
 - **Two independent Phase 1 books (Rs 5,00,000 virtual capital each):**
-  - `niveshak_swarm` (`MegaBullBroker`): deterministic `momentum_v2` + `allocate` (monthly rebalance + 10% `TRIM`, weekly-close stops, 3% morning gap-skip, alert-only drawdown) with a bounded buy-side LLM **Reviewer** (`APPROVE | HALF | DELAY | VETO`, never adds stocks, increases size, or blocks sells; degrades to `DELAY` on failure).
+  - `niveshak_swarm` (`MegaBullBroker`): deterministic `momentum_v2` + `allocate` (monthly rebalance + 10% `TRIM`, daily trailing Sentinel + weekly-close stops, 3% morning gap-skip, alert-only drawdown) with a bounded buy-side LLM **Reviewer** (`APPROVE | HALF | DELAY | VETO`, never adds stocks, increases size, or blocks sells; degrades to `DELAY` on failure).
   - `rules_only` (`SimBroker`): deterministic rules-only shadow baseline executing on identical morning live LTPs, measuring whether the LLM Reviewer adds or subtracts value.
-- **Full-BUY Reviewer coverage (`swarm.review_all_buys: true`):** On rebalance days (after real orders and `last_rebalance_period` are safely committed), a post-commit shadow pass judges **every** remaining unheld BUY candidate (~32–33 stocks, not just the ~12 allocated). Unallocated candidates are recorded as `selected=False` (`BUY_CANDIDATE`), never place orders or enter the `DELAY` retry queue, get next-morning live LTP stamps, and feed equal-weighted horizon-frozen `APPROVE − VETO` attribution alongside selected-book paired veto spreads (`niveshak swarm status`, `niveshak swarm decisions`, and `/swarm` in `niveshak serve`).
-- **Complete isolation from `portfolio.yaml`:** Swarm memos write to `data/swarm_reports/` with `persist_shared_state=False`; `portfolio.yaml` and `reports/` are never read or modified.
-- **Testing new ideas ([sandbox/](sandbox/)):** Never change Phase 1 swarm rules mid-track-record. Put every new strategy idea, Reviewer prompt variant, or Phase 2 free-roaming AI trader experiment in [sandbox/](sandbox/) using `SimBroker` only (see [sandbox/README.md](sandbox/README.md) and [sandbox/example_strategy.py](sandbox/example_strategy.py)).
+- **Full-BUY Reviewer coverage (`kernel.review_all_buys: true`):** On rebalance days (after real orders and `last_rebalance_period` are safely committed), a post-commit shadow pass judges **every** remaining unheld BUY candidate (~32–33 stocks, not just the ~12 allocated). Unallocated candidates are recorded as `selected=False` (`BUY_CANDIDATE`), never place orders or enter the `DELAY` retry queue, get next-morning live LTP stamps, and feed equal-weighted horizon-frozen `APPROVE − VETO` attribution alongside selected-book paired veto spreads (`niveshak kernel status`, `niveshak kernel decisions`, and `/kernel` in `niveshak serve`).
+- **Complete isolation from `portfolio.yaml` & core promotions:** Kernel memos write to `data/kernel_reports/` with `persist_shared_state=False` (reading/writing zero Track 1 `CompanyMemory`, `Ledger`, or `LessonStore` state), and locked strategy rules (`kernel.rules`) prevent core `settings.yaml` edits or `niveshak promote` changes from leaking into Phase 1; `portfolio.yaml` and `reports/` are never read or modified.
+- **Testing new ideas ([sandbox/](sandbox/)):** Never change Phase 1 kernel rules mid-track-record. Put every new strategy idea, Reviewer prompt variant, or Phase 2 free-roaming AI trader/swarm experiment in [sandbox/](sandbox/) using `SimBroker` only (see [sandbox/README.md](sandbox/README.md) and [sandbox/example_strategy.py](sandbox/example_strategy.py)).
 - **Session handoff ([AGENT.md](AGENT.md)):** AI coding agents follow [AGENT.md](AGENT.md) and keep private cross-session state in local gitignored `agent-handoff/` (`CURRENT_STATE.md` and `LOG.md`).
 
 ## Daily watchdog & alerts (`niveshak watch`)
@@ -109,7 +109,7 @@ Rebalancing belongs on a monthly cadence, not daily — but holdings still benef
 - **Silent on normal days:** Zero messages sent when nothing triggers.
 - **15 deduplicated triggers** (`config/settings.yaml` → `watch`): Friday weekly-close stop-loss breaches, severe mid-week crash breaches (`>5%` below stop), NSE `ASM`/`GSM`/`ESM` surveillance & `2%`/`5%` circuit bands, `<= -5%` / `>= +8%` single-day price shocks (holiday-guarded), high-impact NSE filings, **1-call daily LLM news triage** over fresh 48h holding headlines, **scheduled weekly/monthly closed-loop learning** (auto-runs post-mortems & shadow challenger comparisons and alerts Telegram/Webex whenever a promotion proposal is ready for `niveshak promote <id>`), approaching stops (`<= 3%`), Nifty 500 regime & India VIX (`>= 22`) shifts, 30-day LTCG milestones, bulk/block deals, paper-ledger drift, queued order reminders, monthly rebalance reminders, and momentum crowding.
 - **Auto-LLM deep check on critical alerts only:** Quiet days spend zero LLM tokens; critical holding alerts automatically run a bounded LLM/research check (capped at 2 symbols/run) and attach the summary + report path.
-- **Channels:** **Telegram** (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in gitignored `.env`, primary channel; also receives automatic fail-safe 🚨 failure alerts with secret redaction for any API key expiry, LLM access failure, broker/lock error, degraded scan, or uncaught exception across `watch`, `scan --notify`, `swarm decide`, and `swarm execute`) and **Webex** (uses local authenticated `@webex/cli` with `WEBEX_SPACE_ID`, or `WEBEX_BOT_TOKEN` / `WEBEX_WEBHOOK_URL`), plus `/alerts` in `niveshak serve`.
+- **Channels:** **Telegram** (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in gitignored `.env`, primary channel; also receives automatic fail-safe 🚨 failure alerts with secret redaction for any API key expiry, LLM access failure, broker/lock error, degraded scan, or uncaught exception across `watch`, `scan --notify`, `kernel decide`, and `kernel execute`, with offline local outbox replay) and **Webex** (uses local authenticated `@webex/cli` with `WEBEX_SPACE_ID`, or `WEBEX_BOT_TOKEN` / `WEBEX_WEBHOOK_URL`), plus `/alerts` in `niveshak serve`.
 - **Unattended macOS scheduling:** `uv run niveshak schedule install --portfolio portfolio.yaml` installs two `launchd` LaunchAgents: daily **Mon–Fri 18:30 IST** watchdog (`com.niveshak.watch`) + weekly **Fri 19:00 IST** (or `--scan-cadence monthly`) deterministic `niveshak scan nifty500 --notify` opportunity scanner (`com.niveshak.scan`, auto two-stage fast pre-filter + optional `watchlist:` symbols in `portfolio.yaml`) that sends a Telegram/Webex digest with **Option 1 (Buy directly with cash)** and **Option 2 (Tax-aware funded swaps)** alongside new `WATCHLIST → BUY` upgrades and held downgrades.
 
 ## Closed-loop learning (3-tier guardrailed HITL)

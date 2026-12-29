@@ -55,7 +55,7 @@
     const baseItems = [
       { label: "Analyse & Research Reports", meta: "Home", href: "/" },
       { label: "Portfolio X-Ray & Tax Plan", meta: "Portfolio", href: "/portfolio" },
-      { label: "Swarm Paper Trading (MegaBull)", meta: "Execution", href: "/swarm" },
+      { label: "Trading Kernel (MegaBull)", meta: "Execution", href: "/kernel" },
       { label: "Daily Watchdog Alerts", meta: "Monitoring", href: "/alerts" },
       { label: "Closed-Loop Learning & Calibration", meta: "Learning", href: "/learning" },
       { label: "Data & LLM Health", meta: "System", href: "/health" },
@@ -63,7 +63,7 @@
 
     // Collect any report links already on the page for quick symbol jump
     const seen = new Set(baseItems.map((i) => i.href));
-    document.querySelectorAll('a[href^="/reports/"], a[href^="/swarm/reports/"]').forEach((a) => {
+    document.querySelectorAll('a[href^="/reports/"], a[href^="/kernel/reports/"]').forEach((a) => {
       const href = a.getAttribute("href");
       if (!href || !href.startsWith("/") || href.startsWith("//") || href.includes("/pdf") || href.includes("?format=") || seen.has(href)) return;
       seen.add(href);
@@ -279,9 +279,9 @@
     });
   }
 
-  /* ── Safe Halt Confirmation Modal (Swarm) ───────────────── */
+  /* ── Safe Halt Confirmation Modal (Trading Kernel) ──────── */
   function initHaltConfirm() {
-    const form = document.getElementById("swarm-halt-form");
+    const form = document.getElementById("kernel-halt-form");
     const modal = document.getElementById("halt-modal");
     const cancelBtn = document.getElementById("halt-cancel");
     const confirmBtn = document.getElementById("halt-confirm");
@@ -560,10 +560,10 @@
       </svg>`;
   }
 
-  /* 6. Swarm NAV Equity Curve (Swarm) */
-  function renderSwarmNavChart() {
-    const raw = readJsonScript("swarm-nav-data");
-    const host = document.getElementById("swarm-nav-chart");
+  /* 6. Trading Kernel NAV Equity Curve */
+  function renderKernelNavChart() {
+    const raw = readJsonScript("kernel-nav-data");
+    const host = document.getElementById("kernel-nav-chart");
     if (!raw || !host || raw.length < 2) return;
 
     // raw comes newest-first from nav_history; reverse to chronological
@@ -670,6 +670,6 @@
     renderBrinsonChart();
     renderStressChart();
     renderCrowdingGauge();
-    renderSwarmNavChart();
+    renderKernelNavChart();
   });
 })();

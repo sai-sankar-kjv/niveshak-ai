@@ -149,7 +149,13 @@ def _peer_evidence(store: ev.EvidenceStore, pc: dict) -> None:
 
 
 def build_context(
-    inst: Instrument, data: dict, facts: dict[str, Facts], ds, settings: dict, with_documents: bool = True
+    inst: Instrument,
+    data: dict,
+    facts: dict[str, Facts],
+    ds,
+    settings: dict,
+    with_documents: bool = True,
+    use_shared_state: bool = True,
 ) -> dict:
     """Returns {store, brief, valuation, peers, changes, warnings, prev}."""
     warnings: list[str] = []
@@ -203,50 +209,53 @@ def build_context(
                     ev.add_document(store, eid, pdf_env.data, f"filing attachment: {fe.text[:60]}", fe.as_of, fe.url)
                     break
 
-    mem = CompanyMemory(ds.store)
-    prev = mem.last(inst.symbol, date.today())
-    anns = val("announcements") or []
-    new_filings = [a.title for a in anns if prev and a.published and a.published.date().isoformat() > prev["as_of"]]
-    cur = snapshot(
-        "pending", facts, None, [], anns[0].published.date().isoformat() if anns and anns[0].published else None
-    )
-    changes = [c for c in what_changed(prev, cur, new_filings) if "rating changed" not in c]
-    try:
-        from niveshak.ledger import Ledger
-
-        changes += closed_outcomes(Ledger(ds.store).rows("closed"), inst.symbol)
-    except Exception:  # noqa: BLE001 - ledger reflection is optional enrichment
-        pass
-    for i, c in enumerate(changes, 1):
-        store.add(ev.Evidence(f"M.{i}", "change", c, "company memory"))
-
-    # Loop 1 PIT episodic lessons: strictly resolved_at < today
+    prev = None
+    changes: list[str] = []
     past_lessons: list[dict] = []
-    lcfg = settings.get("learning", {})
-    if lcfg.get("enabled", True):
+    if use_shared_state:
+        mem = CompanyMemory(ds.store)
+        prev = mem.last(inst.symbol, date.today())
+        anns = val("announcements") or []
+        new_filings = [a.title for a in anns if prev and a.published and a.published.date().isoformat() > prev["as_of"]]
+        cur = snapshot(
+            "pending", facts, None, [], anns[0].published.date().isoformat() if anns and anns[0].published else None
+        )
+        changes = [c for c in what_changed(prev, cur, new_filings) if "rating changed" not in c]
         try:
-            from niveshak.analytics.risk import evaluate_gates
-            from niveshak.learning.reflector import LessonStore
+            from niveshak.ledger import Ledger
 
-            gates_now = evaluate_gates(
-                facts["fundamental"], facts["technical"], facts["macro_news"], settings.get("gates", {})
-            )
-            failed_flags = [g.name for g in gates_now if not g.passed]
-            regime_txt = facts["macro_news"].metrics.get("market_regime")
-            past_lessons = LessonStore(ds.store).retrieve(
-                inst.symbol, inst.industry, regime_txt, failed_flags, date.today(),
-                limit=int(lcfg.get("max_lessons_injected", 5)),
-            )
-            for ls in past_lessons:
-                store.add(ev.Evidence(
-                    f"L.{ls['id']}",
-                    "lesson",
-                    f"[{ls['error_class']}] {ls['lesson_text']} Check: {ls['check_next_time']}",
-                    f"closed {ls['symbol']} {ls['rating']} post-mortem",
-                    str(ls["resolved_at"]),
-                ))
-        except Exception:  # noqa: BLE001 - lessons are an enrichment
+            changes += closed_outcomes(Ledger(ds.store).rows("closed"), inst.symbol)
+        except Exception:  # noqa: BLE001 - ledger reflection is optional enrichment
             pass
+        for i, c in enumerate(changes, 1):
+            store.add(ev.Evidence(f"M.{i}", "change", c, "company memory"))
+
+        # Loop 1 PIT episodic lessons: strictly resolved_at < today
+        lcfg = settings.get("learning", {})
+        if lcfg.get("enabled", True):
+            try:
+                from niveshak.analytics.risk import evaluate_gates
+                from niveshak.learning.reflector import LessonStore
+
+                gates_now = evaluate_gates(
+                    facts["fundamental"], facts["technical"], facts["macro_news"], settings.get("gates", {})
+                )
+                failed_flags = [g.name for g in gates_now if not g.passed]
+                regime_txt = facts["macro_news"].metrics.get("market_regime")
+                past_lessons = LessonStore(ds.store).retrieve(
+                    inst.symbol, inst.industry, regime_txt, failed_flags, date.today(),
+                    limit=int(lcfg.get("max_lessons_injected", 5)),
+                )
+                for ls in past_lessons:
+                    store.add(ev.Evidence(
+                        f"L.{ls['id']}",
+                        "lesson",
+                        f"[{ls['error_class']}] {ls['lesson_text']} Check: {ls['check_next_time']}",
+                        f"closed {ls['symbol']} {ls['rating']} post-mortem",
+                        str(ls["resolved_at"]),
+                    ))
+            except Exception:  # noqa: BLE001 - lessons are an enrichment
+                pass
 
     lines = [f"COMPANY {inst.symbol} ({inst.name}), industry {inst.industry}"]
     for dim, keys in KEY_FACTS.items():
