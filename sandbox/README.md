@@ -30,9 +30,13 @@ Create one subfolder per idea:
 sandbox/
 ├── README.md
 ├── example_strategy.py        # minimal working Strategy + SimBroker reference
+├── explorer/                  # Phase 2 free-roaming AI paper trader (~748 Nifty Total Market, SimBroker)
+│   ├── config.yaml            # 25%/40% caps, 2% min starter, 9999 limits, calibrated shutdown rules
+│   ├── cycle.py               # evening (21:00), premarket (08:30), execute/intraday (09:33/11:03/14:03)
+│   └── cli.py                 # `uv run python -m sandbox.explorer ...`
 └── <experiment_name>/
     ├── README.md              # hypothesis, rule diff vs Phase 1, stop/success criteria
-    ├── strategy.py            # implements niveshak.swarm.strategy.Strategy
+    ├── strategy.py            # implements niveshak.kernel.strategy.Strategy
     └── results.md             # summary metrics vs rules_only, Nifty 500, MOMENTUM.NS
 ```
 

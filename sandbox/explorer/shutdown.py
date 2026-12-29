@@ -14,6 +14,7 @@ from sandbox.explorer.store import ExplorerStore
 
 class ShutdownVerdict(BaseModel):
     should_shutdown: bool = False
+    checkpoint_evaluated: bool = False
     reason: str = ""
     status_note: str = ""
     explorer_net_ret_pct: float | None = None
@@ -24,6 +25,31 @@ class ShutdownVerdict(BaseModel):
     closed_trades: int = 0
     ai_cost_included: bool = False
     cumulative_ai_cost_rs: float = 0.0
+
+
+def count_closed_round_trips(realized_rows: list[dict[str, Any]], open_qty_map: dict[str, int] | None = None) -> int:
+    """Count distinct closed round-trip exit events by `(symbol, sell_date)` rather than raw FIFO lot rows.
+
+    Prevents multi-lot pyramid fills or partial trims on the same day from double-counting toward the >=30 skill gate.
+    """
+    if not realized_rows:
+        return 0
+    # Group exits by (symbol, sell_date); skip trims where same symbol is still open on its latest sell_date
+    by_sym_dates: dict[str, set[date]] = {}
+    for r in realized_rows:
+        sym = str(r["symbol"]).upper()
+        sd = r["sell_date"]
+        if isinstance(sd, date):
+            by_sym_dates.setdefault(sym, set()).add(sd)
+    still_open = {s.upper() for s, q in (open_qty_map or {}).items() if int(q) > 0}
+    total = 0
+    for sym, dates in by_sym_dates.items():
+        if sym in still_open and dates:
+            # Exclude the latest sell date if shares are still open (partial trim, not a closed trade)
+            total += max(0, len(dates) - 1)
+        else:
+            total += len(dates)
+    return total
 
 
 def evaluate_shutdown(
@@ -38,9 +64,9 @@ def evaluate_shutdown(
     """Evaluate simulation-calibrated shutdown rules (NEVER exposed to LLM prompts):
 
     - Early stop: drawdown <= -35% below peak OR trailing matched baseline by >= 25 pp (no 6-month lag kill).
-    - Skill verdict: requires 12 months AND >= 30 closed trades to prove skill/graduate.
-      At 12 months (and every 90 days thereafter): retire if behind baseline net of trading costs, tax, and AI cost;
-      if ahead with < 30 closed trades, continue provisionally and re-check every 90 days until >= 30 closed trades.
+    - Skill verdict: requires 12 months AND >= 30 closed round-trip trades to prove skill/graduate.
+      At 12 months (and every 90 days thereafter): retire if behind baseline net of trading costs, tax, and prorated
+      AI cost; if ahead with < 30 closed trades, continue provisionally and re-check every 90 days until >= 30.
     """
     today = today or date.today()
     max_dd = float(shutdown_cfg.get("max_drawdown_pct", 35.0))
@@ -58,19 +84,21 @@ def evaluate_shutdown(
     e_hist = bs.nav_history(book_id)
     b_hist = bs.nav_history(baseline_book_id) if b_book else []
     init_cap = float(e_book["initial_capital"])
-    ai_cost = estore.cumulative_ai_cost_rs()
     ai_included = monthly_ai_cost_rs is not None and float(monthly_ai_cost_rs) > 0
 
     if not e_hist:
         return ShutdownVerdict(
             ai_cost_included=ai_included,
-            cumulative_ai_cost_rs=ai_cost,
+            cumulative_ai_cost_rs=0.0,
             status_note="no daily NAV history yet",
         )
 
-    # Peak & drawdown computed net of cumulative AI cost when configured
+    span_days = (e_hist[-1]["as_of"] - e_hist[0]["as_of"]).days if len(e_hist) >= 2 else 0
+    # Prorate monthly AI cost by elapsed days since start (avoids double-charging across month boundaries like Dec 30 -> Jan 1).
+    ai_cost = round(float(monthly_ai_cost_rs) * max(0, span_days) / 30.0, 2) if ai_included else 0.0
+
     net_series = [float(r["modelled_nav"]) for r in e_hist]
-    latest_e_nav = net_series[-1] - (ai_cost if ai_included else 0.0)
+    latest_e_nav = net_series[-1] - ai_cost
     peak_nav = max(max(float(r["peak_daily_nav"]) for r in e_hist), init_cap)
     dd_pct = round((latest_e_nav / peak_nav - 1.0) * 100.0, 2) if peak_nav > 0 else 0.0
     e_ret = round((latest_e_nav / init_cap - 1.0) * 100.0, 2) if init_cap > 0 else 0.0
@@ -83,8 +111,7 @@ def evaluate_shutdown(
         b_ret = round((b_nav / b_cap - 1.0) * 100.0, 2) if b_cap > 0 else 0.0
         lag_pp = round(e_ret - b_ret, 2)
 
-    span_days = (e_hist[-1]["as_of"] - e_hist[0]["as_of"]).days if len(e_hist) >= 2 else 0
-    closed_trades = len(bs.realized_rows(book_id))
+    closed_trades = count_closed_round_trips(bs.realized_rows(book_id), bs.open_qty_map(book_id))
 
     base_out = ShutdownVerdict(
         explorer_net_ret_pct=e_ret,
@@ -130,6 +157,7 @@ def evaluate_shutdown(
                 return base_out.model_copy(
                     update={
                         "should_shutdown": True,
+                        "checkpoint_evaluated": True,
                         "reason": (
                             f"{span_days}d checkpoint: behind baseline by {lag_pp:+.2f} pp "
                             f"({closed_trades} closed trades; AI cost {'included' if ai_included else 'excluded'})"
@@ -139,18 +167,20 @@ def evaluate_shutdown(
             if closed_trades < min_closed:
                 return base_out.model_copy(
                     update={
+                        "checkpoint_evaluated": True,
                         "status_note": (
                             f"ahead by {lag_pp:+.2f} pp at {span_days}d, provisional until >= {min_closed} closed trades "
                             f"(now {closed_trades}); next check in {rejudge_days}d"
-                        )
+                        ),
                     }
                 )
             return base_out.model_copy(
                 update={
+                    "checkpoint_evaluated": True,
                     "status_note": (
                         f"passed {span_days}d skill check ({lag_pp:+.2f} pp, {closed_trades} closed trades); "
                         f"next check in {rejudge_days}d"
-                    )
+                    ),
                 }
             )
 

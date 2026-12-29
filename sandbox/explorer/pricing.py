@@ -125,10 +125,10 @@ def fetch_serial_1m_quotes(
         last_err = ""
         quote: LiveQuote | None = None
         for attempt in range(max(1, int(retries) + 1)):
+            pool = ThreadPoolExecutor(max_workers=1)
             try:
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    fut = pool.submit(fn, raw_sym)
-                    df = fut.result(timeout=float(timeout_s))
+                fut = pool.submit(fn, raw_sym)
+                df = fut.result(timeout=float(timeout_s))
                 quote = validate_1m_bars(
                     raw_sym,
                     df,
@@ -141,6 +141,9 @@ def fetch_serial_1m_quotes(
                 last_err = f"timeout after {timeout_s:g}s"
             except Exception as e:  # noqa: BLE001
                 last_err = f"{type(e).__name__}: {str(e)[:120]}"
+            finally:
+                # Never wait=True on timeout — avoids blocking indefinitely on a hung Yahoo socket!
+                pool.shutdown(wait=False, cancel_futures=True)
             if attempt < retries:
                 time.sleep(0.4 * (attempt + 1))
 

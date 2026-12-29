@@ -376,8 +376,21 @@ def _spool_failed_alert(
         return None
 
 
+_PERM_4XX_RE = re.compile(r"\bHTTP\s+(4\d\d)\b")
+
+
+def _is_permanent_telegram_4xx(reason: str) -> bool:
+    """Return True for permanent Telegram 4xx client errors (400/401/403/404), excluding rate-limit 429."""
+    m = _PERM_4XX_RE.search(str(reason or ""))
+    return bool(m and m.group(1) != "429")
+
+
 def flush_failed_alerts(*, outbox_path: Path | None = None, max_items: int = 20) -> dict[str, int]:
-    """Replay spooled offline failure alerts to Telegram; stops immediately on first delivery error."""
+    """Replay spooled offline failure alerts to Telegram without holding flock across HTTP calls.
+
+    Transient network/5xx/429 errors stop the flush and preserve remaining entries; permanent HTTP 4xx
+    entries (e.g. malformed 400 payload) are dropped/logged so they never head-of-line block later alerts.
+    """
     path = _resolve_outbox_path(outbox_path)
     if not path.exists():
         return {"sent": 0, "remaining": 0}
@@ -386,39 +399,66 @@ def flush_failed_alerts(*, outbox_path: Path | None = None, max_items: int = 20)
 
         load_dotenv()
         ensure_ssl_cert_file()
+        limit = max(1, int(max_items))
         with _outbox_lock(path):
-            items = _read_outbox_locked(path)
-            if not items:
+            all_items = _read_outbox_locked(path)
+            if not all_items:
                 _write_outbox_locked(path, [])
                 return {"sent": 0, "remaining": 0}
-            sent = 0
-            limit = max(1, int(max_items))
-            remaining: list[dict] = []
-            for idx, item in enumerate(items):
-                if sent >= limit:
-                    remaining.extend(items[idx:])
-                    break
-                orig_ts = item.get("created_at") or "unknown time"
-                orig_why = item.get("last_reason") or "offline"
-                replay_msg = (
-                    f"📬 Delayed Failure Alert (queued at {orig_ts}; initial send failed: {orig_why})\n\n"
-                    f"{item['message']}"
+            batch = all_items[:limit]
+            tail = all_items[limit:]
+            _write_outbox_locked(path, tail)
+
+        sent = 0
+        dropped = 0
+        retry_items: list[dict] = []
+        for idx, item in enumerate(batch):
+            orig_ts = item.get("created_at") or "unknown time"
+            orig_why = item.get("last_reason") or "offline"
+            replay_msg = (
+                f"📬 Delayed Failure Alert (queued at {orig_ts}; initial send failed: {orig_why})\n\n"
+                f"{item['message']}"
+            )
+            ok, why = _send_telegram(replay_msg)
+            if ok:
+                sent += 1
+            elif _is_permanent_telegram_4xx(why):
+                dropped += 1
+                log.error(
+                    "DROPPING_PERMANENT_4XX_OUTBOX_ALERT (%s): %s",
+                    item.get("source") or "unknown",
+                    _redact_secrets(why),
                 )
-                ok, _ = _send_telegram(replay_msg)
-                if ok:
-                    sent += 1
-                else:
-                    # Still offline or Telegram unreachable — keep this and subsequent entries intact.
-                    remaining.extend(items[idx:])
-                    break
-            _write_outbox_locked(path, remaining)
-            return {"sent": sent, "remaining": len(remaining)}
+            else:
+                # Transient network/5xx/429 error — keep this and subsequent entries intact for next online run.
+                retry_items.extend(batch[idx:])
+                break
+
+        with _outbox_lock(path):
+            cur = _read_outbox_locked(path)
+            merged = (retry_items + cur)[-_MAX_SPOOLED_ALERTS:] if retry_items else cur
+            if retry_items:
+                _write_outbox_locked(path, merged)
+            rem_count = len(merged)
+        res = {"sent": sent, "remaining": rem_count}
+        if dropped > 0:
+            res["dropped"] = dropped
+        return res
     except Exception as exc:  # noqa: BLE001 - replay is best-effort and must never crash caller
         log.error("flush_failed_alerts failed: %s", exc)
         return {"sent": 0, "remaining": -1}
 
 
-def dispatch_markdown(title: str, message: str, watch_cfg: dict) -> dict[str, tuple[bool, str]]:
+def dispatch_markdown(
+    title: str,
+    message: str,
+    watch_cfg: dict,
+    *,
+    outbox_path: Path | None = None,
+    auto_flush: bool = True,
+    spool_on_failure: bool = False,
+    alert_source: str = "",
+) -> dict[str, tuple[bool, str]]:
     """Send a Markdown digest/alert across all enabled channels independently; one failure never blocks another."""
     from niveshak.agents.llm import ensure_ssl_cert_file
 
@@ -429,7 +469,17 @@ def dispatch_markdown(title: str, message: str, watch_cfg: dict) -> dict[str, tu
     if channels.get("telegram", True):
         results["telegram"] = _send_telegram(message)
         if results["telegram"][0]:
-            flush_failed_alerts()
+            if auto_flush:
+                flush_failed_alerts(outbox_path=outbox_path)
+        elif spool_on_failure and not str(results["telegram"][1] or "").startswith("skipped ("):
+            now_str = datetime.now(_IST).strftime("%Y-%m-%d %H:%M IST")
+            src = alert_source or title
+            sp = _spool_failed_alert(
+                src, title, message, str(results["telegram"][1] or ""), created_at=now_str, outbox_path=outbox_path
+            )
+            if sp is not None:
+                results["outbox"] = (True, f"spooled ({sp.name})")
+            log.error("TELEGRAM_DIGEST_ALERT_UNDELIVERED (%s): %s", src, results["telegram"][1])
     if channels.get("webex", True):
         results["webex"] = _send_webex(message, watch_cfg)
     if channels.get("macos", False):
@@ -474,7 +524,12 @@ def notify_failure(
         ch = dict(base_cfg.get("channels") or {})
         ch["telegram"] = True
         base_cfg["channels"] = ch
-        res = dispatch_markdown(f"Niveshak Failure · {source}", msg, base_cfg)
+        import inspect
+
+        if outbox_path is not None and "outbox_path" in inspect.signature(dispatch_markdown).parameters:
+            res = dispatch_markdown(f"Niveshak Failure · {source}", msg, base_cfg, outbox_path=outbox_path)
+        else:
+            res = dispatch_markdown(f"Niveshak Failure · {source}", msg, base_cfg)
         tg = res.get("telegram")
         if tg and not tg[0]:
             tg_reason = str(tg[1] or "")

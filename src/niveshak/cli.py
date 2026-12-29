@@ -350,7 +350,7 @@ def scan(
                 )
 
         symbols = symbols[:limit] if limit else symbols
-        from niveshak.swarm.cycle import run_universe_scan
+        from niveshak.kernel.cycle import run_universe_scan
 
         with console.status("scanning") as status:
             rows, failures = run_universe_scan(
@@ -1469,6 +1469,7 @@ def kernel_decide(
     res = run_decide(dry_run=dry_run, force=force, use_llm=not no_llm, notify=not no_notify)
     if res.get("skipped"):
         console.print(f"[yellow]{res['reason']}[/]")
+        _print_kernel_cycle_result("Kernel Decide", res)
         return
     _print_kernel_cycle_result("Kernel Decide", res)
     if not res.get("ok"):

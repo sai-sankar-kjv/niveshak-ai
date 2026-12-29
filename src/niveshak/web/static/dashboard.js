@@ -56,6 +56,7 @@
       { label: "Analyse & Research Reports", meta: "Home", href: "/" },
       { label: "Portfolio X-Ray & Tax Plan", meta: "Portfolio", href: "/portfolio" },
       { label: "Trading Kernel (MegaBull)", meta: "Execution", href: "/kernel" },
+      { label: "Explorer (Sandbox AI Trader)", meta: "Sandbox", href: "/explorer" },
       { label: "Daily Watchdog Alerts", meta: "Monitoring", href: "/alerts" },
       { label: "Closed-Loop Learning & Calibration", meta: "Learning", href: "/learning" },
       { label: "Data & LLM Health", meta: "System", href: "/health" },

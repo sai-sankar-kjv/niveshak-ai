@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from niveshak.agents.llm import LLMUnavailable, complete_json, sanitize_untrusted_text
+from niveshak.agents.llm import LLMBudgetExceeded, LLMUnavailable, complete_json, sanitize_untrusted_text
 from sandbox.explorer.chart import ChartPlan, ChartStructure
 from sandbox.explorer.stops import enforce_up_only_stop, is_valid_pyramid_add
 
@@ -193,6 +193,8 @@ def decide_candidate(
             temperature=float(lcfg.get("temperature", 0.2)),
             timeout=float(lcfg.get("timeout_s", 120)),
         )
+    except LLMBudgetExceeded:
+        raise
     except LLMUnavailable as e:
         warns.append(f"decision agent unavailable for {symbol}: {e}")
         return (
@@ -285,6 +287,8 @@ def review_holding_thesis(
             temperature=float(lcfg.get("temperature", 0.2)),
             timeout=float(lcfg.get("timeout_s", 120)),
         )
+    except LLMBudgetExceeded:
+        raise
     except LLMUnavailable as e:
         warns.append(f"holding review LLM unavailable for {symbol}: {e}")
         return HoldingReview(action="HOLD", new_stop_price=current_stop, rationale=f"fallback HOLD ({e})"), warns

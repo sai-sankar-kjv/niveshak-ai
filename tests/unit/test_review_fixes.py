@@ -1,0 +1,327 @@
+"""Regression tests for all code-review findings across main (76a34de) and feat/explorer (509c078)."""
+
+from __future__ import annotations
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import pytest
+from typer.testing import CliRunner
+
+from niveshak.agents import llm as llm_mod
+from niveshak.agents.llm import LLMBudgetExceeded, complete_json, track_llm_usage
+from niveshak.cli import app as cli_app
+from niveshak.data.providers.events import MarketEvent, match_universe_symbols
+from niveshak.models import InvestmentMemo, NewsItem, Rating
+from niveshak.research import agent as research_agent_mod
+from niveshak.research.evidence import EvidenceStore
+from niveshak.research.timeline import build_timeline_from_items, classify_status, classify_topic
+from niveshak.watch import notify as notify_mod
+from niveshak.web import app as web_app
+from sandbox.explorer.cycle import run_execute, run_premarket
+from sandbox.explorer.pricing import LiveQuote, fetch_serial_1m_quotes
+from sandbox.explorer.sectors import update_universe_eod_prices
+from sandbox.explorer.shutdown import count_closed_round_trips, evaluate_shutdown
+from sandbox.explorer.stops import evaluate_explorer_stops
+from sandbox.explorer.store import ExplorerStore, load_explorer_config
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def test_niveshak_scan_cli_imports_kernel_cycle_cleanly(monkeypatch):
+    from niveshak.data import service as svc_mod
+    from niveshak.kernel import cycle as kcycle
+
+    class _DummyDS:
+        def index_members(self, uni):
+            return ["DEMO"]
+
+    dummy_memo = InvestmentMemo(
+        symbol="DEMO", name="Demo Ltd", industry="IT", as_of=date(2026, 12, 29), price=100.0,
+        rating=Rating.WATCHLIST, composite_score=55.0,
+        score_components={"fundamental": 55.0, "technical": 55.0, "macro_news": 55.0},
+        confidence="medium", thesis=["t"], bull_case=["b"], bear_case=["r"],
+        entry_zone=None, target_zone=None, invalidation_price=90.0, invalidation_rule="stop",
+        reward_risk=None, horizon_months=(6, 12), position=None, gates=[],
+    )
+    monkeypatch.setattr(svc_mod, "get_service", lambda: _DummyDS())
+    monkeypatch.setattr(kcycle, "run_universe_scan", lambda syms, **kw: ([(dummy_memo, None)], []))
+
+    res = CliRunner().invoke(cli_app, ["scan", "nifty50", "--limit", "1", "--no-prefilter"])
+    assert res.exit_code == 0, res.output
+    assert "DEMO" in res.output
+
+
+def test_outbox_drops_permanent_4xx_spools_digest_and_isolates_outbox_path(tmp_path: Path, monkeypatch):
+    custom_outbox = tmp_path / "custom_failed.jsonl"
+    global_outbox = tmp_path / "global_failed.jsonl"
+    monkeypatch.setenv("NIVESHAK_FAILED_ALERTS_PATH", str(global_outbox))
+
+    # 1. Spool two alerts: first gets permanent HTTP 400, second succeeds -> no head-of-line blocking!
+    notify_mod._spool_failed_alert("bad", "err1", "BAD_PAYLOAD", "offline", created_at="t1", outbox_path=custom_outbox)
+    notify_mod._spool_failed_alert("good", "err2", "GOOD_ALERT", "offline", created_at="t2", outbox_path=custom_outbox)
+
+    seen_msgs: list[str] = []
+
+    def fake_tg(msg: str):
+        seen_msgs.append(msg)
+        if "BAD_PAYLOAD" in msg:
+            return False, "HTTP 400: Bad Request: can't parse entities"
+        return True, "sent"
+
+    monkeypatch.setattr(notify_mod, "_send_telegram", fake_tg)
+    fl = notify_mod.flush_failed_alerts(outbox_path=custom_outbox)
+    assert fl["dropped"] == 1
+    assert fl["sent"] == 1
+    assert fl["remaining"] == 0
+    assert not custom_outbox.exists()
+
+    # 2. Digest with spool_on_failure=True spools to custom_outbox when Telegram fails (offline)
+    monkeypatch.setattr(notify_mod, "_send_telegram", lambda m: (False, "ConnectError: no DNS"))
+    res = notify_mod.dispatch_markdown(
+        "Kernel Decide", "CRITICAL: Data gate failed", {"channels": {"telegram": True, "webex": False}},
+        outbox_path=custom_outbox, spool_on_failure=True, alert_source="kernel decide",
+    )
+    assert res["telegram"][0] is False
+    assert "outbox" in res and custom_outbox.exists()
+    assert not global_outbox.exists()  # Never leaked to global outbox!
+
+
+def test_latest_kernel_report_map_prefers_llm_audited_memo_over_newer_deterministic(tmp_path: Path, monkeypatch):
+    rep_root = tmp_path / "kernel_reports"
+    d1 = rep_root / "2026-12-28"
+    d2 = rep_root / "2026-12-29"
+    d1.mkdir(parents=True)
+    d2.mkdir(parents=True)
+
+    base = dict(
+        symbol="TCS", name="TCS Ltd", industry="IT", as_of="2026-12-28", price=4000.0,
+        rating="BUY", composite_score=75.0,
+        score_components={"fundamental": 75.0, "technical": 75.0, "macro_news": 75.0},
+        confidence="high", thesis=["t"], bull_case=["b"], bear_case=["r"],
+        entry_zone=[3900.0, 4050.0], target_zone=None, invalidation_price=3600.0, invalidation_rule="stop",
+        reward_risk=None, horizon_months=[6, 12], position=None, gates=[],
+    )
+    p_llm = d1 / "TCS.json"
+    p_det = d2 / "TCS.json"
+    p_llm.write_text(json.dumps({**base, "llm_models": ["github_copilot/gpt-6-luna"]}))
+    time.sleep(0.02)
+    p_det.write_text(json.dumps({**base, "as_of": "2026-12-29", "llm_models": []}))
+
+    monkeypatch.setattr(web_app, "_kernel_reports_root", lambda: rep_root)
+    mp = web_app._latest_kernel_report_map()
+    assert mp["TCS"] == "/kernel/reports/2026-12-28/TCS"
+
+
+def test_cross_thread_usage_tracker_counts_worker_threads_and_bubbles_budget_exceeded(monkeypatch):
+    class Out(llm_mod.BaseModel):
+        ok: bool
+
+    fake_resp = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))],
+        usage=SimpleNamespace(prompt_tokens=50, completion_tokens=10, total_tokens=60),
+    )
+    fake_litellm = SimpleNamespace(suppress_debug_info=True, completion=lambda **kw: fake_resp)
+    monkeypatch.setitem(__import__("sys").modules, "litellm", fake_litellm)
+    monkeypatch.setattr(llm_mod, "llm_ready", lambda m: (True, ""))
+
+    with track_llm_usage(budget_calls=2) as tr:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(complete_json, "m", "sys", "u1", Out)
+            f2 = pool.submit(complete_json, "m", "sys", "u2", Out)
+            assert f1.result().ok is True and f2.result().ok is True
+
+        # Budget is now 2/2 -> run_research MUST propagate LLMBudgetExceeded (never swallow as LLMUnavailable!)
+        with pytest.raises(LLMBudgetExceeded):
+            research_agent_mod.run_research(
+                EvidenceStore(), "brief", "m", {"quick_model": "m", "deep_model": "m"},
+                {"latest_facts": True, "max_steps": 1, "audit": False},
+            )
+    assert tr.calls == 2 and tr.total_tokens == 120
+
+
+def test_pricing_timeout_does_not_block_on_hung_socket():
+    def hung_fetcher(_sym: str) -> pd.DataFrame:
+        time.sleep(3.0)
+        return pd.DataFrame()
+
+    t0 = time.monotonic()
+    res = fetch_serial_1m_quotes(
+        ["HUNG"], now_ist=datetime(2026, 12, 29, 9, 33, tzinfo=IST),
+        timeout_s=0.15, retries=0, fetcher=hung_fetcher,
+    )
+    elapsed = time.monotonic() - t0
+    assert res["HUNG"].fresh is False
+    assert "timeout" in res["HUNG"].reason.lower()
+    assert elapsed < 1.0  # Proves shutdown(wait=False) did NOT block for 3.0s!
+
+
+def test_bhavcopy_discontinuity_guard_avoids_mixing_unadjusted_split_into_adjusted_series():
+    idx = pd.bdate_range("2026-01-01", periods=70)
+    df = pd.DataFrame({"Open": 200.0, "High": 205.0, "Low": 195.0, "Close": 200.0, "Volume": 500_000.0}, index=idx)
+    next_d = (idx[-1] + pd.Timedelta(days=1)).date()
+
+    # Case 1: 2:1 ex-split -> prev_close=100 vs adjusted Close=200 (50% discontinuity) -> MUST NOT append!
+    bhav_split = pd.DataFrame(
+        [{"open": 100.0, "high": 102.0, "low": 98.0, "close": 101.0, "prev_close": 100.0, "volume": 900_000.0, "date": next_d}],
+        index=["SPLITCO"],
+    )
+    out1 = update_universe_eod_prices(["SPLITCO"], {"SPLITCO": df}, bhavcopy_df=bhav_split, fetch_missing=False)
+    assert len(out1["SPLITCO"]) == 70
+
+    # Case 2: Continuous bar -> prev_close=200.0 matches Close=200.0 -> appends cleanly!
+    bhav_ok = pd.DataFrame(
+        [{"open": 201.0, "high": 206.0, "low": 199.0, "close": 204.0, "prev_close": 200.0, "volume": 900_000.0, "date": next_d}],
+        index=["OKCO"],
+    )
+    out2 = update_universe_eod_prices(["OKCO"], {"OKCO": df}, bhavcopy_df=bhav_ok, fetch_missing=False)
+    assert len(out2["OKCO"]) == 71 and float(out2["OKCO"]["Close"].iloc[-1]) == 204.0
+
+
+def test_timeline_regex_fixes_and_matter_time_window_splitting():
+    # Non-product "enters" headlines must NOT match product_launch
+    assert classify_topic("Company enters into settlement agreement with supplier") is None
+    assert classify_topic("Stock enters ASM Stage II surveillance framework") is None
+
+    # Brokerage target raises & future-tense commissioning must NOT classify as completed
+    assert classify_status("Brokerage raises target to Rs 1,500 on strong order book") != "completed"
+    assert classify_status("Board plans commissioning of Gujarat plant in FY28") == "proposed"
+
+    # A new QIP proposed >120 days after an old completed QIP must NOT be suppressed by the old one!
+    anns = [
+        NewsItem(
+            title="Allotment of Securities: Company completed allotment of 1000000 shares pursuant to QIP",
+            published=datetime(2026, 2, 10, 18, 0), source="NSE filing", kind="announcement",
+        ),
+        NewsItem(
+            title="Outcome of Board Meeting: Company proposes fresh Rs 1,000 crore QIP fund raising",
+            published=datetime(2026, 11, 20, 18, 0), source="NSE filing", kind="announcement",
+        ),
+    ]
+    matters = build_timeline_from_items(anns, [])
+    qip_latest = next(m for m in matters if m.topic_key == "qip_fundraise")
+    assert qip_latest.current_status == "proposed"
+    assert qip_latest.as_of == "2026-11-20"
+
+
+def test_events_word_boundary_matching_and_direct_hard_surveillance_exit(tmp_path: Path):
+    macro_ev = MarketEvent(
+        event_id="m1", source="et_economy", source_kind="media_rss", publisher="Economic Times",
+        title="Union Budget raises solar power capex across national grid",
+    )
+    matched = match_universe_symbols(
+        [macro_ev],
+        {"UNIONBANK": "Union Bank of India", "SOLARINDS": "Solar Industries India Ltd.", "ALPHATECH": "AlphaTech Systems Ltd."},
+    )
+    assert matched[0].symbols == []  # Generic words "union" / "solar" MUST NOT false-match!
+
+    # Direct hard surveillance exit in stops.py even with zero same-day announcements
+    estore = ExplorerStore(tmp_path / "surv.db")
+    estore.books.ensure_book("sandbox_explorer", kind="sim", strategy_id="explorer_v1", initial_capital=500_000.0)
+    estore.books.record_buy_fill(
+        "sandbox_explorer", symbol="RISKY", industry="Chemicals", qty=50, fill_price=100.0,
+        fill_date=date(2026, 12, 1), stop_price=85.0, brokerage_rs=20.0,
+    )
+    idx = pd.bdate_range("2026-08-01", periods=80)
+    df = pd.DataFrame({"Open": 100.0, "High": 102.0, "Low": 98.0, "Close": 100.0, "Volume": 500_000.0}, index=idx)
+    rep = evaluate_explorer_stops(
+        estore.books, "sandbox_explorer", latest_session=idx[-1].date(),
+        prices_map={"RISKY": df}, hard_surveillance_symbols={"RISKY"},
+    )
+    assert len(rep.exits) == 1 and rep.exits[0].symbol == "RISKY" and "surveillance" in rep.exits[0].reason.lower()
+
+
+def test_premarket_rss_symbol_matching_journal_lifecycle_roundtrips_prorated_ai_and_strict_rebase(tmp_path: Path):
+    db = tmp_path / "pm.db"
+    lock = tmp_path / "pm.lock"
+    estore = ExplorerStore(db)
+    estore.books.ensure_book("sandbox_explorer", kind="sim", strategy_id="explorer_v1", initial_capital=500_000.0)
+    estore.books.ensure_book("sandbox_rules_baseline", kind="sim", strategy_id="rules_momentum_v2", initial_capital=500_000.0)
+
+    # Queue a PLANNED BUY + planned journal for ALPHATECH
+    today = date(2026, 12, 29)
+    estore.books.create_intent(
+        "sandbox_explorer", target_session_date=today, symbol="ALPHATECH", instrument_token="SIM:ALPHATECH",
+        industry="IT", side="BUY", action="BUY", qty=100, decision_price=200.0, stop_price=175.0, reason="test",
+    )
+    estore.add_journal_entry(
+        symbol="ALPHATECH", industry="IT", thesis="t", invalidation="s", conviction=0.7,
+        source_tags=["strong_sector"], entry_plan={}, entry_date=today, status="planned",
+    )
+
+    # Two independent untagged overnight RSS stories with negative news on AlphaTech Systems!
+    now_u = datetime(2026, 12, 29, 2, 0, tzinfo=UTC)
+    rss_bad = [
+        MarketEvent(
+            event_id="r1", source="et_stocks", source_kind="media_rss", publisher="Economic Times",
+            title="AlphaTech Systems plunges after regulator launches accounting fraud probe",
+            published_at=now_u,
+        ),
+        MarketEvent(
+            event_id="r2", source="mint_companies", source_kind="media_rss", publisher="Mint",
+            title="Analysts downgrade AlphaTech Systems as penalty and show cause notice weigh on margins",
+            published_at=now_u,
+        ),
+    ]
+    pm = run_premarket(
+        db_path=db, lock_path=lock, now_ist=datetime(2026, 12, 29, 8, 30, tzinfo=IST), notify=False,
+        events_fetcher=lambda: (rss_bad, []),
+        symbol_names_override={"ALPHATECH": "AlphaTech Systems Ltd."},
+    )
+    assert "ALPHATECH" in pm["cancelled_buys"]
+    assert estore.list_journal(status="cancelled", symbol="ALPHATECH")  # Planned journal cleanly cancelled!
+
+    # Policy-day 14:03 (Union Budget 2027-02-01) promotes researched watchlist stock -> BUY intent -> journal open!
+    estore.upsert_watchlist(
+        symbol="CAPLEAD", industry="Capital Goods", entry_type="buy_now", entry_low=190.0, entry_high=210.0,
+        stop_price=175.0, add_level=220.0, expires_on=date(2027, 2, 15), conviction=0.7,
+        source_tags=["strong_sector"], thesis_summary="Capex leader", plan={}, status="watching",
+    )
+    ex = run_execute(
+        db_path=db, lock_path=lock, now_ist=datetime(2027, 2, 1, 14, 3, tzinfo=IST), notify=False,
+        quotes_override={"CAPLEAD": LiveQuote(symbol="CAPLEAD", ltp=200.0, vol_completed_bars=5000, fresh=True)},
+        prev_closes_override={"CAPLEAD": 198.0},
+        price_bands_override={"CAPLEAD": {"band": 20.0}},
+        intraday_events_fetcher=lambda: [
+            MarketEvent(
+                event_id="p1", source="et_economy", source_kind="media_rss", publisher="Economic Times",
+                title="Union Budget surges Capital Goods outlay", sectors=["Capital Goods"], direction="positive",
+            )
+        ],
+    )
+    assert "CAPLEAD" in ex["policy_buys_queued"]
+    assert estore.books.open_qty_map("sandbox_explorer").get("CAPLEAD", 0) > 0
+    assert estore.list_journal(status="open", symbol="CAPLEAD")
+
+    # Round-trip count: 2 FIFO lots closed on the same day count as 1 round-trip trade, not 2; partial trim counts as 0!
+    fake_realized = [
+        {"symbol": "A", "sell_date": date(2026, 6, 1)},
+        {"symbol": "A", "sell_date": date(2026, 6, 1)},  # second FIFO lot of same exit
+        {"symbol": "B", "sell_date": date(2026, 6, 5)},  # partial trim while B is still open
+    ]
+    assert count_closed_round_trips(fake_realized, open_qty_map={"B": 20}) == 1
+
+    # Prorated AI cost across month boundary (Dec 30 -> Jan 2 = 3 days -> Rs 200, NOT Rs 4,000!)
+    estore2 = ExplorerStore(tmp_path / "ai.db")
+    estore2.books.ensure_book("sandbox_explorer", kind="sim", strategy_id="explorer_v1", initial_capital=500_000.0)
+    estore2.books.ensure_book("sandbox_rules_baseline", kind="sim", strategy_id="rules_momentum_v2", initial_capital=500_000.0)
+    for d in (date(2026, 12, 30), date(2027, 1, 2)):
+        estore2.books.record_nav(
+            "sandbox_explorer", as_of=d, raw_nav=500_000, modelled_nav=500_000,
+            cash=500_000, modelled_cash=500_000, equity_value=0,
+        )
+    v = evaluate_shutdown(
+        estore2, book_id="sandbox_explorer", baseline_book_id="sandbox_rules_baseline",
+        shutdown_cfg=load_explorer_config()["shutdown"], monthly_ai_cost_rs=2000.0, today=date(2027, 1, 2),
+    )
+    assert v.cumulative_ai_cost_rs == 200.0
+
+    # Strict _rebase_return_pct: returns None when < 2 rows exist on/after start_date (never falls back to all-time!)
+    p1_rows = [{"as_of": "2026-12-01", "modelled_nav": 500_000}, {"as_of": "2026-12-29", "modelled_nav": 560_000}]
+    assert web_app._rebase_return_pct(p1_rows, start_date="2026-12-29") is None

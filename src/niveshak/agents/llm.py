@@ -89,78 +89,105 @@ class UsageEvent:
 
 @dataclass
 class UsageTracker:
-    """Thread-local collector for LLM call counts, tokens, and hard per-run/per-day call caps."""
+    """Thread-safe collector for LLM call counts, tokens, and atomic per-run/per-day call caps across worker threads."""
 
     budget_calls: int | None = None
     events: list[UsageEvent] = field(default_factory=list)
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    _inflight: int = field(default=0, repr=False, compare=False)
 
     @property
     def calls(self) -> int:
-        return len(self.events)
+        with self._lock:
+            return len(self.events)
 
     @property
     def ok_calls(self) -> int:
-        return sum(1 for e in self.events if e.ok)
+        with self._lock:
+            return sum(1 for e in self.events if e.ok)
 
     @property
     def failed_calls(self) -> int:
-        return sum(1 for e in self.events if not e.ok)
+        with self._lock:
+            return sum(1 for e in self.events if not e.ok)
 
     @property
     def prompt_tokens(self) -> int:
-        return sum(e.prompt_tokens for e in self.events)
+        with self._lock:
+            return sum(e.prompt_tokens for e in self.events)
 
     @property
     def completion_tokens(self) -> int:
-        return sum(e.completion_tokens for e in self.events)
+        with self._lock:
+            return sum(e.completion_tokens for e in self.events)
 
     @property
     def total_tokens(self) -> int:
-        return sum(e.total_tokens for e in self.events)
+        with self._lock:
+            return sum(e.total_tokens for e in self.events)
+
+    def reserve(self) -> None:
+        """Atomically verify budget and reserve one call slot across concurrent LangGraph/ThreadPool workers."""
+        with self._lock:
+            if self.budget_calls is not None and (len(self.events) + self._inflight) >= self.budget_calls:
+                raise LLMBudgetExceeded(
+                    f"LLM call budget reached ({len(self.events) + self._inflight}/{self.budget_calls})"
+                )
+            self._inflight += 1
+
+    def release(self, ev: UsageEvent | None = None) -> None:
+        with self._lock:
+            self._inflight = max(0, self._inflight - 1)
+            if ev is not None:
+                self.events.append(ev)
 
     def check_budget(self) -> None:
-        if self.budget_calls is not None and self.calls >= self.budget_calls:
-            raise LLMBudgetExceeded(f"LLM call budget reached ({self.calls}/{self.budget_calls})")
+        with self._lock:
+            if self.budget_calls is not None and (len(self.events) + self._inflight) >= self.budget_calls:
+                raise LLMBudgetExceeded(
+                    f"LLM call budget reached ({len(self.events) + self._inflight}/{self.budget_calls})"
+                )
 
     def record(self, ev: UsageEvent) -> None:
-        self.events.append(ev)
+        with self._lock:
+            self.events.append(ev)
 
     def summary(self) -> dict[str, Any]:
-        return {
-            "calls": self.calls,
-            "ok_calls": self.ok_calls,
-            "failed_calls": self.failed_calls,
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "total_tokens": self.total_tokens,
-            "budget_calls": self.budget_calls,
-        }
+        with self._lock:
+            return {
+                "calls": len(self.events),
+                "ok_calls": sum(1 for e in self.events if e.ok),
+                "failed_calls": sum(1 for e in self.events if not e.ok),
+                "prompt_tokens": sum(e.prompt_tokens for e in self.events),
+                "completion_tokens": sum(e.completion_tokens for e in self.events),
+                "total_tokens": sum(e.total_tokens for e in self.events),
+                "budget_calls": self.budget_calls,
+            }
 
 
-_usage_local = threading.local()
+_trackers_lock = threading.RLock()
+_global_trackers: list[UsageTracker] = []
 
 
 def _active_trackers() -> list[UsageTracker]:
-    stack = getattr(_usage_local, "trackers", None)
-    if stack is None:
-        stack = []
-        _usage_local.trackers = stack
-    return stack
+    with _trackers_lock:
+        return list(_global_trackers)
 
 
 @contextmanager
 def track_llm_usage(*, budget_calls: int | None = None, existing: UsageTracker | None = None):
-    """Attach a UsageTracker for the duration of a run without changing Phase 1 defaults."""
+    """Attach a process-scoped thread-safe UsageTracker (captures LangGraph & ThreadPoolExecutor worker calls too)."""
     tracker = existing if existing is not None else UsageTracker(budget_calls=budget_calls)
-    stack = _active_trackers()
-    stack.append(tracker)
+    with _trackers_lock:
+        _global_trackers.append(tracker)
     try:
         yield tracker
     finally:
-        if stack and stack[-1] is tracker:
-            stack.pop()
-        elif tracker in stack:
-            stack.remove(tracker)
+        with _trackers_lock:
+            if _global_trackers and _global_trackers[-1] is tracker:
+                _global_trackers.pop()
+            elif tracker in _global_trackers:
+                _global_trackers.remove(tracker)
 
 
 _INJECTION_PAT = re.compile(
@@ -288,10 +315,17 @@ def complete_json[T: BaseModel](
     else:
         messages = [{"role": "system", "content": sys_text}, {"role": "user", "content": user}]
     last_err: Exception | None = None
-    trackers = list(_active_trackers())
     for attempt in range(2):
-        for tr in trackers:
-            tr.check_budget()
+        trackers = _active_trackers()
+        reserved: list[UsageTracker] = []
+        try:
+            for tr in trackers:
+                tr.reserve()
+                reserved.append(tr)
+        except Exception:
+            for tr in reserved:
+                tr.release(None)
+            raise
         extra = {}
         if os.environ.get("NIVESHAK_LLM_API_BASE"):  # e.g. a LiteLLM proxy shared with other systems
             extra = {
@@ -306,17 +340,18 @@ def complete_json[T: BaseModel](
             )
         except Exception as e:  # noqa: BLE001 - surface as unavailable so callers fall back
             dt = time.monotonic() - t0
-            for tr in trackers:
-                tr.record(UsageEvent(model=model, ok=False, latency_s=dt, error_type=type(e).__name__))
+            ev_err = UsageEvent(model=model, ok=False, latency_s=dt, error_type=type(e).__name__)
+            for tr in reserved:
+                tr.release(ev_err)
             if _is_content_policy_error(e, litellm):
                 raise LLMContentPolicyError(f"{type(e).__name__}: {str(e)[:200]}") from e
             raise LLMUnavailable(f"{type(e).__name__}: {str(e)[:200]}") from e
         dt = time.monotonic() - t0
-        if trackers:
+        if reserved:
             pt, ct, tt = _extract_token_counts(resp)
             ev = UsageEvent(model=model, ok=True, prompt_tokens=pt, completion_tokens=ct, total_tokens=tt, latency_s=dt)
-            for tr in trackers:
-                tr.record(ev)
+            for tr in reserved:
+                tr.release(ev)
         content = resp.choices[0].message.content or ""
         try:
             return schema.model_validate(_extract_json(content))

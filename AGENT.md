@@ -32,7 +32,7 @@ This repository runs **three strictly isolated tracks**:
 |---|---|---|
 | **Real Personal Portfolio** | `portfolio.yaml` (gitignored), `reports/`, `niveshak watch` / `scan` / `allocate` / `diagnose` / `tax-plan` | Managed manually by the user. Kernel and sandbox code must **never** read or write `portfolio.yaml` or `reports/`. |
 | **Phase 1 Production Trading Kernel** | `config/settings.yaml → kernel:`, `data/kernel_reports/`, books `niveshak_swarm` (MegaBull) & `rules_only` (`SimBroker`) | **Rules are locked** (`kernel.rules` + `isolate_kernel_settings()`) to preserve a clean 6–12 month evaluation track record. Do **not** alter strategy rules, risk caps, or Reviewer logic silently mid-run without explicit user approval. |
-| **Sandbox Experiments** | `sandbox/` (tracked in git), `data/sandbox/` (gitignored scratch DBs), `SimBroker` books prefixed `sandbox_*` | Put **all** new strategy ideas, Reviewer prompt tests, and Phase 2 free-roaming AI trader/swarm experiments here. Never use `MegaBullBroker` in `sandbox/`. |
+| **Sandbox Experiments** | `sandbox/` (tracked in git; e.g. `sandbox/explorer/`), `data/sandbox/` (gitignored scratch DBs like `explorer.db`), `SimBroker` books prefixed `sandbox_*` | Put **all** new strategy ideas, Reviewer prompt tests, and Phase 2 free-roaming AI trader/swarm experiments here. Never use `MegaBullBroker` in `sandbox/` and never open `data/niveshak.db` from `sandbox/` (the local `/explorer` web tab reads `explorer.db` strictly read-only). |
 
 ## 4. Non-Negotiable Safety Invariants
 

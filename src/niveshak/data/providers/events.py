@@ -26,7 +26,7 @@ import feedparser
 import yaml
 from pydantic import BaseModel, Field
 
-from niveshak.agents.llm import LLMUnavailable, complete_json, sanitize_untrusted_text
+from niveshak.agents.llm import LLMBudgetExceeded, LLMUnavailable, complete_json, sanitize_untrusted_text
 from niveshak.analytics import macro as macro_mod
 from niveshak.config import ROOT
 from niveshak.data.http import HttpClient
@@ -375,28 +375,53 @@ def upcoming_macro_events(
 
 # ---------- Symbol matching, corroboration & deterministic classification ----------
 
+_GENERIC_SINGLE_NAMES = {
+    "union", "solar", "indian", "delta", "metro", "prime", "power", "energy", "finance", "capital",
+    "global", "national", "central", "general", "united", "standard", "premier", "supreme", "orient",
+    "century", "modern", "future", "trident", "sterling", "prestige", "first", "value", "green", "blue",
+    "royal", "crown", "titan", "asset", "credit", "bank", "steel", "infra", "housing", "telecom",
+}
+
+
 def match_universe_symbols(
     events: list[MarketEvent],
     symbol_names: dict[str, str],
     symbol_industries: dict[str, str] | None = None,
 ) -> list[MarketEvent]:
-    """Attach matching NSE symbols & sectors to untagged RSS events using symbol/short-name matching."""
+    """Attach matching NSE symbols & sectors to untagged RSS events using word-boundary matching.
+
+    Avoids substring false hits (e.g., 'union' matching 'Union Budget' or 'solar' matching 'solar policy').
+    """
     ind_map = symbol_industries or {}
-    # Precompute short company names (>= 5 chars to avoid false hits on generic short tokens)
-    short_map: list[tuple[str, str]] = []
+    matchers: list[tuple[str, re.Pattern[str]]] = []
     for sym, full_name in symbol_names.items():
-        short = re.sub(r"\b(?:limited|ltd\.?|india|industries|enterprises|corp\.?|corporation)\b", "", full_name, flags=re.I)
+        clean_sym = sym.strip().upper()
+        short = re.sub(
+            r"\b(?:limited|ltd\.?|india|industries|enterprises|corp\.?|corporation|pvt\.?|private)\b",
+            "",
+            full_name,
+            flags=re.I,
+        )
         short = re.sub(r"\s+", " ", short).strip().lower()
-        if len(short) >= 5:
-            short_map.append((sym, short))
+        pats: list[str] = []
+        if len(short) >= 5 and short not in _GENERIC_SINGLE_NAMES:
+            pats.append(rf"\b{re.escape(short)}\b")
+        elif len(full_name.strip()) >= 6:
+            full_clean = re.sub(r"\b(?:limited|ltd\.?)\b", "", full_name, flags=re.I).strip().lower()
+            if len(full_clean.split()) >= 2:
+                pats.append(rf"\b{re.escape(full_clean)}\b")
+        if len(clean_sym) >= 4 and clean_sym.lower() not in _GENERIC_SINGLE_NAMES:
+            pats.append(rf"\b{re.escape(clean_sym.lower())}\b")
+        if pats:
+            matchers.append((clean_sym, re.compile("|".join(pats), re.I)))
 
     out: list[MarketEvent] = []
     for ev in events:
         syms = list(dict.fromkeys(s.upper() for s in ev.symbols if s))
         text_l = f"{ev.title} {ev.summary}".lower()
         if not syms and ev.source_kind != "nse_company_filing":
-            for sym, short in short_map:
-                if short in text_l:
+            for sym, pat in matchers:
+                if pat.search(text_l):
                     syms.append(sym)
                     if len(syms) >= 5:
                         break
@@ -551,6 +576,8 @@ def tag_events_with_llm(
             temperature=float(lcfg.get("temperature", 0.1)),
             timeout=float(lcfg.get("timeout_s", 120)),
         )
+    except LLMBudgetExceeded:
+        raise
     except LLMUnavailable as e:
         warns.append(f"event LLM tagging unavailable: {e}")
         return list(events), warns

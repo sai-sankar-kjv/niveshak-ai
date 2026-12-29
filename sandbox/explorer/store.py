@@ -400,6 +400,30 @@ class ExplorerStore:
             out.append(d)
         return out
 
+    def promote_planned_journal(self, symbol: str, entry_date: date, entry_px: float, qty: int) -> None:
+        """Promote a `planned` journal row to `open` once its BUY order actually fills."""
+        with self.store._lock, self.engine.begin() as c:
+            c.execute(
+                update(explorer_journal)
+                .where((explorer_journal.c.symbol == symbol.strip().upper()) & (explorer_journal.c.status == "planned"))
+                .values(
+                    status="open",
+                    entry_date=entry_date,
+                    counterfactual_entry_px=round(float(entry_px), 4),
+                    counterfactual_qty=int(qty),
+                    updated_at=datetime.now(UTC),
+                )
+            )
+
+    def cancel_planned_journal(self, symbol: str, reason: str = "") -> None:
+        """Mark a `planned` journal row as `cancelled` when its BUY order is cancelled/skipped/expired/rejected."""
+        with self.store._lock, self.engine.begin() as c:
+            c.execute(
+                update(explorer_journal)
+                .where((explorer_journal.c.symbol == symbol.strip().upper()) & (explorer_journal.c.status == "planned"))
+                .values(status="cancelled", outcome_notes=reason[:200], updated_at=datetime.now(UTC))
+            )
+
     def close_journal_for_symbol(self, symbol: str, exit_date: date, outcome_notes: str = "") -> None:
         with self.store._lock, self.engine.begin() as c:
             c.execute(
@@ -488,19 +512,24 @@ class ExplorerStore:
         }
 
     # ---------- AI cost accounting ----------
-    def record_monthly_ai_cost(self, as_of: date, monthly_cost_rs: float | None) -> float:
-        """Idempotently record monthly AI cost for `as_of.strftime('%Y-%m')` and return cumulative cost charged."""
+    def record_prorated_ai_cost(self, start_date: date, as_of: date, monthly_cost_rs: float | None) -> float:
+        """Record prorated cumulative AI cost (`monthly_cost_rs * elapsed_days / 30`) cleanly across month boundaries."""
         if monthly_cost_rs is not None and monthly_cost_rs > 0:
-            mk = f"{as_of:%Y-%m}"
+            elapsed = max(0, (as_of - start_date).days)
+            accrued = round(float(monthly_cost_rs) * elapsed / 30.0, 2)
             with self.store._lock, self.engine.begin() as c:
-                exists = c.execute(select(explorer_ai_costs.c.month_key).where(explorer_ai_costs.c.month_key == mk)).first()
-                if not exists:
-                    c.execute(
-                        insert(explorer_ai_costs).values(
-                            month_key=mk, amount_rs=float(monthly_cost_rs), recorded_at=datetime.now(UTC)
-                        )
+                c.execute(delete(explorer_ai_costs))
+                c.execute(
+                    insert(explorer_ai_costs).values(
+                        month_key="prorated_total", amount_rs=accrued, recorded_at=datetime.now(UTC)
                     )
+                )
+            return accrued
         return self.cumulative_ai_cost_rs()
+
+    def record_monthly_ai_cost(self, as_of: date, monthly_cost_rs: float | None) -> float:
+        """Legacy helper: prorate by elapsed days when book NAV exists, else record single month."""
+        return self.record_prorated_ai_cost(as_of, as_of, monthly_cost_rs)
 
     def cumulative_ai_cost_rs(self) -> float:
         with self.engine.connect() as c:

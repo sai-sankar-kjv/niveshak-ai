@@ -155,8 +155,8 @@ def isolate_kernel_settings(settings: dict | None = None) -> dict[str, Any]:
         "providers": copy.deepcopy(raw.get("providers") or {}),
         "cache_ttl_hours": copy.deepcopy(raw.get("cache_ttl_hours") or {}),
         "valuation": copy.deepcopy(raw.get("valuation") or {}),
-        # Phase 1 off-switch: lock latest_facts=False so timeline, text sanitization, and research retry never alter Phase 1.
-        "research": {**copy.deepcopy(raw.get("research") or {}), "latest_facts": False},
+        # Phase 1 off-switch: lock latest_facts=False & explorer_lessons=False so Phase 1 stays invariant.
+        "research": {**copy.deepcopy(raw.get("research") or {}), "latest_facts": False, "explorer_lessons": False},
         "watch": copy.deepcopy(raw.get("watch") or {}),
         "learning": {"enabled": False},
         "reports_dir": str(scfg.get("reports_dir") or KERNEL_REPORTS_DIR),
@@ -261,6 +261,7 @@ def run_universe_scan(
     research_buys: bool = False,
     reports_dir: str | Path | None = None,
     persist_shared_state: bool = True,
+    save_reports: bool = True,
     settings: dict | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple[list[tuple[InvestmentMemo, str | None]], list[str]]:
@@ -270,6 +271,7 @@ def run_universe_scan(
         checkpoint=False,
         reports_dir=reports_dir,
         persist_shared_state=persist_shared_state,
+        save_reports=save_reports,
         settings=settings,
     )
     rows: list[tuple[InvestmentMemo, str | None]] = []
@@ -574,7 +576,15 @@ def _dispatch_kernel_digest(title: str, body: str, settings: dict) -> dict[str, 
     ch = dict(wcfg.get("channels") or {})
     ch.setdefault("telegram", True)
     wcfg["channels"] = ch
-    return dispatch_markdown(title, body, wcfg)
+    has_alerts = "**Alerts**" in body
+    return dispatch_markdown(
+        title,
+        body,
+        wcfg,
+        auto_flush=False,
+        spool_on_failure=has_alerts,
+        alert_source=title,
+    )
 
 
 _dispatch_swarm_digest = _dispatch_kernel_digest
@@ -691,9 +701,8 @@ def run_decide(
         wcfg = s.get("watch") or {}
         if not force and is_decide_blocked_window(now_ist):
             reason = f"refusing `kernel decide` during blocked window 08:30-16:30 IST ({now_ist:%H:%M} IST)"
-            if notify and not dry_run:
-                notify_failure("kernel decide", reason, watch_cfg=wcfg)
-            return {"ok": False, "skipped": True, "reason": reason}
+            delivery = notify_failure("kernel decide", reason, watch_cfg=wcfg) if (notify and not dry_run) else {}
+            return {"ok": False, "skipped": True, "reason": reason, "delivery": delivery}
 
         with kernel_lock(lock_path):
             return _run_decide_locked(
@@ -848,6 +857,7 @@ def _run_decide_locked(
     held_fails: list[str] = []
     held_attempted: set[str] = set()
     if held_all:
+        # Sentinel-only daily scan must NOT overwrite LLM-audited memos in data/kernel_reports/ (nor write during dry-run).
         held_rows, held_fails = run_universe_scan(
             held_all,
             ds=ds,
@@ -855,6 +865,7 @@ def _run_decide_locked(
             llm=False,
             reports_dir=kernel_rep_dir,
             persist_shared_state=False,
+            save_reports=False,
             settings=s,
         )
         held_attempted = set(held_all)
@@ -929,6 +940,7 @@ def _run_decide_locked(
                 llm=False,
                 reports_dir=kernel_rep_dir,
                 persist_shared_state=False,
+                save_reports=not dry_run,
                 settings=s,
             )
         dedup_memos: dict[str, InvestmentMemo] = {}
@@ -1099,7 +1111,8 @@ def _run_decide_locked(
     sc = build_scorecard(bs, current_prices=sc_prices, kernel_cfg=scfg, tax_cfg=tcfg, today=latest_session)
     digest = format_cycle_digest(f"Niveshak Kernel Decide ({latest_session})", lines, alerts, sc)
     delivery = _dispatch_kernel_digest(f"Kernel Decide ({latest_session})", digest, s) if (notify and not dry_run) else {}
-    flushed = flush_failed_alerts() if (notify and not dry_run) else {"sent": 0, "remaining": 0}
+    tg_ok = (delivery.get("telegram") or (True, ""))[0] if delivery else True
+    flushed = flush_failed_alerts() if (notify and not dry_run and tg_ok) else {"sent": 0, "remaining": 0}
     if not dry_run:
         bs.set_state("last_decide_at", now_ist.isoformat())
 
@@ -1344,13 +1357,15 @@ def _run_execute_locked(
             "kernel execute", f"CRITICAL: MegaBull 401 — {PRIMARY_BOOK} halted",
             detail="; ".join(alerts), watch_cfg=wcfg,
         )
+        flushed = {"sent": 0, "remaining": 0}
     else:
         delivery = (
             _dispatch_kernel_digest(f"Kernel Execute ({today})", digest, s)
             if (notify and not dry_run and had_activity)
             else {}
         )
-    flushed = flush_failed_alerts() if (notify and not dry_run) else {"sent": 0, "remaining": 0}
+        tg_ok = (delivery.get("telegram") or (True, ""))[0] if delivery else True
+        flushed = flush_failed_alerts() if (notify and not dry_run and tg_ok) else {"sent": 0, "remaining": 0}
     if not dry_run:
         bs.set_state("last_execute_at", now_ist.isoformat())
 

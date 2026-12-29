@@ -7,7 +7,11 @@
 {% if not initialized %}
 <section class="card">
   <h2>Explorer Not Initialized Yet</h2>
+  {% if error %}
+  <p class="muted">{{ error }}</p>
+  {% else %}
   <p class="muted">No Explorer database found at <code>{{ db_path }}</code>. Run an evening dry run or live cycle via <code>uv run python -m sandbox.explorer evening</code> to populate this view.</p>
+  {% endif %}
 </section>
 {% else %}
 
@@ -20,7 +24,7 @@
 
   <section class="card">
     <div class="muted" style="font-size:.8rem;text-transform:uppercase;">Explorer Book ({{ (explorer_book or {}).status or 'n/a' }})</div>
-    <h2 style="margin:.35rem 0;">{{ ((explorer_book or {}).cash or 0) | inr }} cash</h2>
+    <h2 style="margin:.35rem 0;">Rs {{ ((explorer_book or {}).cash or 0) | inr }} cash</h2>
     <p class="muted" style="font-size:.85rem;">{{ holdings | length }} open holding(s) · {{ watchlist | length }} watching · Start {{ start_date or 'pending' }}</p>
   </section>
 
@@ -29,7 +33,7 @@
     <h2 style="margin:.35rem 0;">{{ llm_usage.calls }} calls</h2>
     <p class="muted" style="font-size:.85rem;">
       Tokens: {{ "{:,}".format(llm_usage.prompt_tokens) }} in / {{ "{:,}".format(llm_usage.completion_tokens) }} out ·
-      {% if llm_usage.ai_cost_rs > 0 %}AI cost charged: {{ llm_usage.ai_cost_rs | inr }}{% else %}AI cost not included (unset in config){% endif %}
+      {% if llm_usage.ai_cost_rs > 0 %}AI cost charged: Rs {{ llm_usage.ai_cost_rs | inr }}{% else %}AI cost not included (unset in config){% endif %}
     </p>
   </section>
 </div>
@@ -44,7 +48,7 @@
       <tr>
         <td><strong>{{ row.label }}</strong></td>
         <td>{{ row.status }}</td>
-        <td>{% if row.nav is not none %}{{ row.nav | inr }}{% else %}—{% endif %}</td>
+        <td>{% if row.nav is not none %}Rs {{ row.nav | inr }}{% else %}—{% endif %}</td>
         <td>{% if row.ret_pct is not none %}{{ "%+.2f%%"|format(row.ret_pct) }}{% else %}—{% endif %}</td>
       </tr>
       {% endfor %}
@@ -59,13 +63,13 @@
   {% else %}
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1rem;">
     {% for h in holdings %}
-    <div style="border:1px solid var(--border);border-radius:8px;padding:.75rem;">
+    <div style="border:1px solid var(--line);border-radius:8px;padding:.75rem;">
       <div style="display:flex;justify-content:space-between;align-items:baseline;">
         <strong>{{ h.symbol }}</strong>
         <span class="muted" style="font-size:.8rem;">{{ h.industry }} · qty {{ h.remaining_qty }}</span>
       </div>
       <svg viewBox="0 0 300 54" width="100%" height="54" aria-label="{{ h.symbol }} price levels">
-        <line x1="12" y1="28" x2="288" y2="28" stroke="var(--border)" stroke-width="4" stroke-linecap="round"/>
+        <line x1="12" y1="28" x2="288" y2="28" stroke="var(--line)" stroke-width="4" stroke-linecap="round"/>
         <circle cx="{{ 12 + (h.pct_stop * 2.76) }}" cy="28" r="5" fill="#ef4444"/>
         <text x="{{ 12 + (h.pct_stop * 2.76) }}" y="16" font-size="9" text-anchor="middle" fill="#ef4444">Stop {{ "%.0f"|format(h.stop_price or 0) }}</text>
         <circle cx="{{ 12 + (h.pct_entry * 2.76) }}" cy="28" r="5" fill="#3b82f6"/>

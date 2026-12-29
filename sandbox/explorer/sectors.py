@@ -170,7 +170,10 @@ def update_universe_eod_prices(
                 except Exception:  # noqa: BLE001
                     continue
 
-    # Overlay latest NSE EOD bhavcopy row (single bulk file for all NSE stocks, zero per-stock HTTP calls)
+    # Overlay latest NSE EOD bhavcopy row ONLY when prev_close matches adjusted Yahoo Close within 1.5%.
+    # On ex-dividend / ex-bonus / ex-split dates, raw bhavcopy would inject an unadjusted discontinuity, so
+    # re-download a clean auto_adjust=True history from Yahoo instead of mixing adjusted + unadjusted prices.
+    discontinuous: list[str] = []
     if isinstance(bhavcopy_df, pd.DataFrame) and not bhavcopy_df.empty:
         for sym, df in list(out.items()):
             if sym not in bhavcopy_df.index:
@@ -183,6 +186,16 @@ def update_universe_eod_prices(
                 continue
             ts = pd.Timestamp(b_date)
             if ts > df.index[-1]:
+                last_adj_close = float(df["Close"].iloc[-1])
+                raw_prev = r.get("prev_close")
+                prev_ok = True
+                if raw_prev is not None and not pd.isna(raw_prev) and float(raw_prev) > 0 and last_adj_close > 0:
+                    drift = abs(float(raw_prev) / last_adj_close - 1.0)
+                    if drift > 0.015:
+                        prev_ok = False
+                if not prev_ok:
+                    discontinuous.append(sym)
+                    continue
                 new_row = pd.DataFrame(
                     [{
                         "Open": float(r["open"]),
@@ -194,6 +207,30 @@ def update_universe_eod_prices(
                     index=pd.DatetimeIndex([ts]),
                 )
                 out[sym] = pd.concat([df, new_row])
+
+    if fetch_missing and discontinuous:
+        for i in range(0, len(discontinuous), chunk_size):
+            batch = discontinuous[i : i + chunk_size]
+            tickers = [f"{s}.NS" for s in batch]
+            try:
+                raw = yf.download(tickers, period="18mo", auto_adjust=True, progress=False, threads=False, group_by="ticker")
+            except Exception as e:  # noqa: BLE001
+                log.warning("adjusted refresh chunk %d failed: %s", i, e)
+                continue
+            if raw is None or raw.empty:
+                continue
+            for s, tkr in zip(batch, tickers, strict=False):
+                try:
+                    sub = raw[tkr] if isinstance(raw.columns, pd.MultiIndex) else raw
+                    sub = sub[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"])
+                    if sub.empty:
+                        continue
+                    sub.index = pd.to_datetime(sub.index).tz_localize(None).normalize()
+                    sub = sub[~sub.index.duplicated(keep="last")]
+                    if len(sub) >= 60:
+                        out[s] = sub
+                except Exception:  # noqa: BLE001
+                    continue
     return out
 
 

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from niveshak.agents.analysts import unverified_numbers
 from niveshak.agents.claims import contradictions
-from niveshak.agents.llm import LLMUnavailable, complete_json
+from niveshak.agents.llm import LLMBudgetExceeded, LLMUnavailable, complete_json
 from niveshak.research.evidence import EvidenceStore
 
 SIDE = """You are the {side} analyst in an investment debate on an Indian listed company (positional investing).
@@ -131,6 +131,8 @@ def run_debate(
                 jb2, jw2 = _judge_issues(retry, ev_texts, tech)
                 if len(jb2) + len(jw2) < len(j_bad) + len(j_wrong):
                     judge, j_bad, j_wrong = retry, jb2, jw2
+            except LLMBudgetExceeded:
+                raise
             except LLMUnavailable:
                 pass
         if j_bad:
@@ -139,6 +141,8 @@ def run_debate(
             res.warnings.append("contradicted claims in judge verdict: " + " | ".join(j_wrong[:2]))
         res.judge = judge
         res.llm_used = True
+    except LLMBudgetExceeded:
+        raise
     except LLMUnavailable as e:
         res.warnings.append(f"debate unavailable: {e}")
     if res.dropped:

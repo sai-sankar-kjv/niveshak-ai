@@ -16,7 +16,13 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from niveshak.agents.claims import contradictions
-from niveshak.agents.llm import LLMContentPolicyError, LLMUnavailable, complete_json, sanitize_untrusted_text
+from niveshak.agents.llm import (
+    LLMBudgetExceeded,
+    LLMContentPolicyError,
+    LLMUnavailable,
+    complete_json,
+    sanitize_untrusted_text,
+)
 from niveshak.research.evidence import EvidenceStore
 
 log = logging.getLogger(__name__)
@@ -242,6 +248,8 @@ def _verify(
             ok, bad_audit = audit_findings(ok, store, llm_cfg.get("deep_model") or model, llm_cfg)
             audited = has_unstructured
             bad += bad_audit
+        except LLMBudgetExceeded:
+            raise
         except LLMUnavailable as e:
             warnings.append(f"narrative audit unavailable: {e}")
     return ok, bad, audited
@@ -354,6 +362,8 @@ def run_research(
                     )
             history.append(f"ACTION {step.action} {json.dumps(step.args)[:200]}\nRESULT\n{result}{steering}")
         res.llm_used = True
+    except LLMBudgetExceeded:
+        raise
     except LLMUnavailable as e:
         res.warnings.append(f"research agent unavailable: {e}")
         if lf:
@@ -407,6 +417,8 @@ def run_research(
             elif (len(ok2), -len(bad2)) >= (len(ok), -len(bad)):
                 ok, bad = ok2, bad2
                 step = retry
+        except LLMBudgetExceeded:
+            raise
         except LLMUnavailable:
             pass
     res.findings, res.rejected = ok, bad

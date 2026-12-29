@@ -36,6 +36,8 @@ def evening(
         force_window=force_window, run_baseline=not no_baseline,
     )
     typer.echo(json.dumps(res, indent=2, default=str))
+    if not res.get("ok") and not res.get("skipped"):
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -47,6 +49,8 @@ def premarket(
     """Run the 08:30 IST overnight-news pre-market check."""
     res = run_premarket(db_path=db, dry_run=dry_run, notify=not dry_run, force_window=force_window)
     typer.echo(json.dumps(res, indent=2, default=str))
+    if not res.get("ok") and not res.get("skipped"):
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -58,6 +62,8 @@ def execute(
     """Run the 09:33 / 11:03 / 14:03 IST simulated execution & intraday check."""
     res = run_execute(db_path=db, dry_run=dry_run, notify=not dry_run, force_window=force_window)
     typer.echo(json.dumps(res, indent=2, default=str))
+    if not res.get("ok") and not res.get("skipped"):
+        raise typer.Exit(1)
 
 
 @app.command()

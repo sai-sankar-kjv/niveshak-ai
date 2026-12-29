@@ -74,9 +74,21 @@ def install_explorer_schedules(
     *,
     repo_root: Path | None = None,
     launch_agents_dir: Path | None = None,
+    config_path: Path | None = None,
 ) -> dict[str, tuple[Path, bool, str]]:
-    """Write and bootstrap Explorer's 3 staggered LaunchAgents (call only after clean Jan 1-4 Phase 1 cycle!)."""
-    plists = build_explorer_plists(repo_root=repo_root)
+    """Write and bootstrap Explorer's 3 staggered LaunchAgents reading times from `sandbox/explorer/config.yaml`."""
+    from sandbox.explorer.store import load_explorer_config
+
+    scfg = (load_explorer_config(config_path).get("schedule") or {})
+    ev_hm = tuple(scfg.get("evening") or (21, 0))
+    pm_hm = tuple(scfg.get("premarket") or (8, 30))
+    ex_slots = [tuple(x) for x in (scfg.get("execute_times") or [(9, 33), (11, 3), (14, 3)])]
+    plists = build_explorer_plists(
+        repo_root=repo_root,
+        evening_hm=(int(ev_hm[0]), int(ev_hm[1])),
+        premarket_hm=(int(pm_hm[0]), int(pm_hm[1])),
+        execute_times=[(int(h), int(m)) for h, m in ex_slots],
+    )
     (Path(repo_root or ROOT) / "data" / "sandbox").mkdir(parents=True, exist_ok=True)
     launchctl = shutil.which("launchctl")
     domain = f"gui/{os.getuid()}"

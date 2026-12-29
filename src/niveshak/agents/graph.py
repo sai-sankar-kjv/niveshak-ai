@@ -53,6 +53,7 @@ class State(TypedDict, total=False):
     paths: dict
     research: dict
     debate: dict
+    freshness: dict
     warnings: Annotated[list[str], operator.add]
     llm_models: Annotated[list[str], operator.add]
 
@@ -99,6 +100,7 @@ class Pipeline:
         checkpoint: bool = True,
         reports_dir: str | Path | None = None,
         persist_shared_state: bool = True,
+        save_reports: bool = True,
         settings: dict | None = None,
     ):
         self.s = settings if settings is not None else get_settings()
@@ -106,6 +108,7 @@ class Pipeline:
         self.llm = self.s["llm"]
         self.reports_dir = str(reports_dir) if reports_dir is not None else self.s["reports_dir"]
         self.persist_shared_state = bool(persist_shared_state)
+        self.save_reports = bool(save_reports)
         # Run-scoped large objects (DataFrames, EvidenceStore) live in memory rather than checkpoints.db,
         # eliminating multi-GB checkpoint bloat and avoiding pickle_fallback deserialization entirely.
         self._runtime: dict[str, dict[str, Any]] = {}
@@ -145,7 +148,33 @@ class Pipeline:
         if not data["prices"].ok:
             raise RuntimeError(f"no price data for {st['symbol']}: {data['prices'].warnings}")
         self._rt(st)["data"] = data
-        return {"instrument": st["instrument"], "warnings": warns}
+        # Capture lightweight freshness snapshot in State so callers (e.g. Explorer) inspect full data freshness
+        # cleanly even after Pipeline.run()'s finally block pops self._runtime[run_id].
+        freshness: dict[str, Any] = {}
+        for k in ("prices", "fundamentals", "announcements", "news"):
+            env = data.get(k)
+            if env is not None:
+                p_as_of = env.as_of
+                if p_as_of is None and k == "prices" and env.ok and env.data is not None and not env.data.empty:
+                    p_as_of = env.data.index[-1].date()
+                freshness[k] = {
+                    "ok": bool(env.ok),
+                    "stale": bool(env.stale),
+                    "as_of": p_as_of.isoformat() if isinstance(p_as_of, date) else None,
+                    "fetched_at": env.fetched_at.isoformat() if getattr(env, "fetched_at", None) else None,
+                }
+        if bool((self.s.get("research") or {}).get("latest_facts", False)) and hasattr(self.ds, "latest_result"):
+            try:
+                lr = self.ds.latest_result(st["instrument"].symbol)
+                if lr.ok and isinstance(lr.data, dict) and isinstance(lr.data.get("period_end"), date):
+                    freshness["latest_result"] = {
+                        "ok": True,
+                        "stale": bool(lr.stale),
+                        "period_end": lr.data["period_end"].isoformat(),
+                    }
+            except Exception:  # noqa: BLE001 - best-effort latest_result check
+                pass
+        return {"instrument": st["instrument"], "freshness": freshness, "warnings": warns}
 
     def features(self, st: State) -> dict:
         d, inst = self._rt(st)["data"], st["instrument"]
@@ -244,11 +273,12 @@ class Pipeline:
         data = self._rt(st)["data"]
         with_docs = st.get("with_documents", True)
         latest_facts = bool(rcfg.get("latest_facts", False))
+        explorer_lessons = bool(rcfg.get("explorer_lessons", False))
         try:
             ctx = build_context(
                 st["instrument"], data, st["facts"], self.ds, self.s,
                 with_documents=bool(with_docs), use_shared_state=self.persist_shared_state,
-                latest_facts=latest_facts,
+                latest_facts=latest_facts, explorer_lessons=explorer_lessons,
             )
         except Exception as e:  # noqa: BLE001 - research is an enrichment; the memo must still be produced
             log.exception("research context failed")
@@ -274,7 +304,10 @@ class Pipeline:
                 latest_facts=latest_facts,
                 timeline=ctx.get("timeline") if latest_facts else None,
             )
-            out["research"] = res.model_dump()
+            r_dump = res.model_dump()
+            if latest_facts:
+                r_dump["timeline"] = ctx.get("timeline") or []
+            out["research"] = r_dump
             out["warnings"] += [f"research: {w}" for w in res.warnings]
             models = []
             if res.llm_used:
@@ -283,7 +316,7 @@ class Pipeline:
                 models.append(self.llm["deep_model"])
             out["llm_models"] = models
         else:
-            out["research"] = {}
+            out["research"] = {"timeline": ctx.get("timeline") or []} if latest_facts else {}
         return out
 
     def debate_node(self, st: State) -> dict:
@@ -519,7 +552,7 @@ class Pipeline:
 
         data = self._rt(st)["data"]
         m = st["memo"]
-        paths = save_memo(m, self.reports_dir)
+        paths = save_memo(m, self.reports_dir) if self.save_reports else {}
         if not self.persist_shared_state:
             return {"paths": paths}
         bench = data.get("benchmark")

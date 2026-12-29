@@ -125,21 +125,35 @@ def _kernel_reports_root() -> Path:
 
 
 def _latest_kernel_report_map(limit: int = 120) -> dict[str, str]:
-    """Scan Track 2 `data/kernel_reports/` exclusively so `/kernel` never bleeds Track 1 personal `reports/`."""
+    """Scan Track 2 `data/kernel_reports/` exclusively, preferring the latest LLM-audited memo over deterministic scans."""
     root = _kernel_reports_root()
     if not root.exists():
         return {}
-    mapping: dict[str, str] = {}
+    llm_map: dict[str, str] = {}
+    det_map: dict[str, str] = {}
     skip_names = {"portfolio_plan.json", "crowding.json"}
     for p in sorted(root.glob("*/*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
         if p.name in skip_names:
             continue
         sym = p.stem.upper()
-        if sym not in mapping:
-            mapping[sym] = f"/kernel/reports/{p.parent.name}/{sym}"
-            if len(mapping) >= limit:
-                break
-    return mapping
+        if sym in llm_map:
+            continue
+        url = f"/kernel/reports/{p.parent.name}/{sym}"
+        is_llm = False
+        try:
+            m = render.load_memo(p)
+            is_llm = bool(m.llm_models)
+        except Exception:  # noqa: BLE001 - best-effort metadata probe
+            pass
+        if is_llm:
+            llm_map[sym] = url
+        elif sym not in det_map:
+            det_map[sym] = url
+        if len(llm_map) >= limit:
+            break
+    merged = dict(det_map)
+    merged.update(llm_map)
+    return dict(list(merged.items())[:limit])
 
 
 def _quick_symbols() -> list[str]:
@@ -448,7 +462,7 @@ def _rebase_return_pct(rows: list[dict], start_date: str | None, key: str = "mod
         return None
     sub = [r for r in rows if not start_date or str(r.get("as_of") or "") >= start_date]
     if len(sub) < 2:
-        sub = rows
+        return None
     v0 = sub[0].get(key)
     v1 = sub[-1].get(key)
     if v0 is None or v1 is None or float(v0) <= 0:
@@ -467,9 +481,12 @@ def _explorer_page_context(explorer_db: Path | None = None) -> dict:
 
     db_path = (explorer_db or (ROOT / "data" / "sandbox" / "explorer.db")).resolve()
     if not db_path.exists():
-        return {"initialized": False, "db_path": str(db_path)}
+        return {"initialized": False, "db_path": str(db_path), "error": ""}
 
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.OperationalError as exc:
+        return {"initialized": False, "db_path": str(db_path), "error": f"Could not open Explorer DB read-only: {exc}"}
     con.row_factory = sqlite3.Row
     try:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -539,6 +556,8 @@ def _explorer_page_context(explorer_db: Path | None = None) -> dict:
             if "explorer_ai_costs" in tables
             else 0.0
         )
+    except sqlite3.OperationalError as exc:
+        return {"initialized": False, "db_path": str(db_path), "error": f"Explorer DB read error: {exc}"}
     finally:
         con.close()
 

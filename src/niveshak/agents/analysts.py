@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from niveshak.agents.claims import check_facts, contradictions
-from niveshak.agents.llm import LLMUnavailable, complete_json
+from niveshak.agents.llm import LLMBudgetExceeded, LLMUnavailable, complete_json
 from niveshak.models import AnalystReport, Facts, NewsItem, Stance
 from niveshak.research.evidence import GLOSSARY
 
@@ -168,6 +168,8 @@ def verified_completion(model, system, user, schema, llm_cfg, texts_of, tech, *s
             bad2, wrong2 = _issues(texts_of(retry), tech, *sources)
             if len(bad2) + len(wrong2) < len(bad) + len(wrong):
                 out, bad, wrong = retry, bad2, wrong2
+        except LLMBudgetExceeded:
+            raise
         except LLMUnavailable:
             pass
     warnings = []
@@ -207,6 +209,8 @@ def run_analyst(agent: str, facts: Facts, model: str | None, use_llm: bool, llm_
             model, prompt(agent), fact_sheet(facts, **extra, **({"metric_meanings": meanings} if meanings else {})),
             schema, llm_cfg,
             lambda o: [o.summary, *o.key_points, *o.risks], tech, facts, extra, {"technical": tech or {}})
+    except LLMBudgetExceeded:
+        raise
     except LLMUnavailable as e:
         return template_report(agent, facts, f"LLM unavailable, template used: {e}"), impacts
     if isinstance(out, MacroOut) and headlines:
@@ -271,6 +275,8 @@ def run_risk_manager(plan, facts: dict[str, Facts], reports: dict[str, AnalystRe
         out, warnings = verified_completion(
             model, prompt("risk_manager"), user, RiskOut, llm_cfg,
             lambda o: [*o.thesis, *o.bull_case, *o.bear_case, *o.monitoring_triggers], tech, plan_payload, facts, reports)
+    except LLMBudgetExceeded:
+        raise
     except LLMUnavailable as e:
         return template_narrative(plan, facts), [f"risk manager LLM unavailable, template used: {e}"], False
     return out, [w.replace("LLM text", "memo narrative") for w in warnings], True

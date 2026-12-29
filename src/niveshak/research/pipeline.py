@@ -157,9 +157,15 @@ def build_context(
     with_documents: bool = True,
     use_shared_state: bool = True,
     latest_facts: bool | None = None,
+    explorer_lessons: bool | None = None,
 ) -> dict:
     """Returns {store, brief, valuation, peers, changes, warnings, prev, timeline}."""
     lf = bool(settings.get("research", {}).get("latest_facts", False)) if latest_facts is None else bool(latest_facts)
+    exp_less = (
+        bool(settings.get("research", {}).get("explorer_lessons", False))
+        if explorer_lessons is None
+        else bool(explorer_lessons)
+    )
     warnings: list[str] = []
     val = lambda k: data[k].data if k in data and data[k].ok else None  # noqa: E731
     store = ev.EvidenceStore()
@@ -279,6 +285,26 @@ def build_context(
                     ))
             except Exception:  # noqa: BLE001 - lessons are an enrichment
                 pass
+    elif exp_less and ds is not None and getattr(ds, "store", None) is not None:
+        # Explorer isolated lessons (strictly PIT from Explorer's own DB; never touches Track 1 Ledger/CompanyMemory).
+        try:
+            from niveshak.learning.reflector import LessonStore
+
+            regime_txt = facts["macro_news"].metrics.get("market_regime")
+            max_l = int(settings.get("learning", {}).get("max_lessons_injected", 5))
+            past_lessons = LessonStore(ds.store).retrieve(
+                inst.symbol, inst.industry, regime_txt, [], date.today(), limit=max_l,
+            )
+            for ls in past_lessons:
+                store.add(ev.Evidence(
+                    f"L.{ls['id']}",
+                    "lesson",
+                    f"[{ls['error_class']}] {ls['lesson_text']} Check: {ls['check_next_time']}",
+                    f"explorer closed {ls['symbol']} post-mortem",
+                    str(ls["resolved_at"]),
+                ))
+        except Exception:  # noqa: BLE001 - lessons are an enrichment
+            pass
 
     lines = [f"COMPANY {inst.symbol} ({inst.name}), industry {inst.industry}"]
     for dim, keys in KEY_FACTS.items():

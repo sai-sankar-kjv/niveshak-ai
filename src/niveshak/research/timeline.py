@@ -26,6 +26,21 @@ _STATUS_RANK: dict[str, int] = {
     "denied": 5,
 }
 
+_NON_PRODUCT_ENTER_RE = re.compile(
+    r"\benters?\s+(?:into\s+)?(?:an?\s+)?(?:agreement|settlement|contract|mou|memorandum|jv|joint venture|"
+    r"partnership|collaboration|litigation|insolvency|cirp|asm|gsm|esm|surveillance|default|arbitration|"
+    r"share\s+purchase|definitive|binding|non-?binding)\b",
+    re.I,
+)
+_BROKER_TARGET_RAISE_RE = re.compile(
+    r"\braises?\s+(?:the\s+|its\s+)?(?:target|price target|tp|rating|estimate|forecast|eps|guidance|stake\s+to)\b",
+    re.I,
+)
+_FUTURE_COMMISSION_RE = re.compile(
+    r"\b(?:plans?|planned|expected|scheduled|proposed|target(?:s|ing)?|aims?|for|to\s+be|upcoming|likely)\s+"
+    r"(?:the\s+)?commissioning\b",
+    re.I,
+)
 # Topic patterns: (topic_key, display_label, regex). Checked in order of specificity.
 _TOPIC_RULES: list[tuple[str, str, re.Pattern[str]]] = [
     (
@@ -42,7 +57,8 @@ _TOPIC_RULES: list[tuple[str, str, re.Pattern[str]]] = [
         "product_launch",
         "Product / category launch",
         re.compile(
-            r"\b(?:enters?\s+(?:the\s+)?[a-z0-9\- ]{2,40}|launch(?:es|ed|ing)\s+(?:new\s+)?[a-z0-9\- ]{2,40}|"
+            r"\b(?:enters?\s+(?:the\s+)?(?:[a-z0-9\-]+\s+){0,3}(?:market|segment|category|business|biz|space|air conditioners?)|"
+            r"launch(?:es|ed|ing)\s+(?:new\s+)?[a-z0-9\- ]{2,40}|"
             r"forays?\s+into|unveils?|introduc(?:es|ed)|commercial rollout|native\s+ac|air conditioner)\b",
             re.I,
         ),
@@ -146,7 +162,7 @@ _STATUS_RULES: list[tuple[TimelineStatus, re.Pattern[str]]] = [
     (
         "proposed",
         re.compile(
-            r"\b(?:propos(?:ed|es|al)|plans?\s+to|consider(?:s|ing)?|to consider|"
+            r"\b(?:propos(?:ed|es|al)|plans?(?:\s+to)?|planned|consider(?:s|ing)?|to consider|"
             r"intimation|exploring|likely to|may raise|in talks|mulling)\b",
             re.I,
         ),
@@ -217,10 +233,9 @@ def classify_topic(title: str) -> tuple[str, str] | None:
         return None
     for key, label, pat in _TOPIC_RULES:
         if pat.search(t):
-            # Avoid misclassifying QIP/fundraise headlines containing "launches Rs 2,500 crore QIP" as product_launch
-            # (qip_fundraise is already checked before product_launch).
             if key == "product_launch":
-                # Keep distinct product cues when present (e.g., Native AC / air conditioner)
+                if _NON_PRODUCT_ENTER_RE.search(t):
+                    continue
                 cue = _extract_product_cue(t)
                 if cue:
                     return f"product_launch:{cue}", f"Product launch ({cue.replace('_', ' ')})"
@@ -242,7 +257,11 @@ def _extract_product_cue(title: str) -> str:
 def classify_status(title: str) -> TimelineStatus:
     """Determine lifecycle status of a filing or headline (terminal statuses checked first)."""
     t = (title or "").strip()
+    # Guard against brokerage target raises ("raises target to Rs 1,500") or future-tense commissioning ("plans commissioning")
+    skip_completed = bool(_BROKER_TARGET_RAISE_RE.search(t) or _FUTURE_COMMISSION_RE.search(t))
     for status, pat in _STATUS_RULES:
+        if status == "completed" and skip_completed:
+            continue
         if pat.search(t):
             return status
     return "updated"
@@ -295,7 +314,23 @@ def _pick_authoritative_item(items: list[TimelineItem]) -> TimelineItem:
     return latest_any
 
 
-def build_timeline_from_store(store: EvidenceStore) -> list[TimelineMatter]:
+def _split_matter_windows(items: list[TimelineItem], max_gap_days: int = 120) -> list[list[TimelineItem]]:
+    """Split chronologically separated waves of the same topic (e.g. a new QIP >120d after an old completed QIP)."""
+    if len(items) <= 1:
+        return [items]
+    ordered = sorted(items, key=lambda it: _parse_sort_ts(it.published))
+    clusters: list[list[TimelineItem]] = [[ordered[0]]]
+    for it in ordered[1:]:
+        prev_ts = _parse_sort_ts(clusters[-1][-1].published)
+        cur_ts = _parse_sort_ts(it.published)
+        if prev_ts != datetime.min and cur_ts != datetime.min and (cur_ts - prev_ts).days > max_gap_days:
+            clusters.append([it])
+        else:
+            clusters[-1].append(it)
+    return clusters
+
+
+def build_timeline_from_store(store: EvidenceStore, *, matter_window_days: int = 120) -> list[TimelineMatter]:
     """Group filing (`A.*`) and news (`N.*`) items in `store` into resolved latest-status matters."""
     buckets: dict[str, tuple[str, list[TimelineItem]]] = {}
     for kind in ("filing", "news"):
@@ -319,16 +354,27 @@ def build_timeline_from_store(store: EvidenceStore) -> list[TimelineMatter]:
                 buckets[tkey] = (tlabel, [])
             buckets[tkey][1].append(item)
 
+    expanded: list[tuple[str, str, list[TimelineItem]]] = []
+    for tkey, (tlabel, items) in buckets.items():
+        windows = _split_matter_windows(items, max_gap_days=matter_window_days)
+        if len(windows) == 1:
+            expanded.append((tkey, tlabel, windows[0]))
+        else:
+            # Keep newest wave with canonical topic_key so latest wave leads, older waves get dated suffixes.
+            for w_idx, w_items in enumerate(reversed(windows)):
+                key_use = tkey if w_idx == 0 else f"{tkey}#prior{w_idx}"
+                lbl_use = tlabel if w_idx == 0 else f"{tlabel} (earlier)"
+                expanded.append((key_use, lbl_use, w_items))
+
     matters: list[TimelineMatter] = []
-    for idx, (tkey, (tlabel, items)) in enumerate(
+    for idx, (tkey, tlabel, items) in enumerate(
         sorted(
-            buckets.items(),
-            key=lambda kv: max((_parse_sort_ts(it.published) for it in kv[1][1]), default=datetime.min),
+            expanded,
+            key=lambda kv: max((_parse_sort_ts(it.published) for it in kv[2]), default=datetime.min),
             reverse=True,
         ),
         1,
     ):
-        # Chronological newest-first list for inspection; pick authoritative item via official precedence.
         chron = sorted(
             items,
             key=lambda it: (_parse_sort_ts(it.published), 1 if it.is_official else 0, _STATUS_RANK.get(it.status, 0)),
@@ -431,36 +477,72 @@ DEFAULT_MAX_AGE_DAYS: dict[str, int] = {
 }
 
 
+def _parse_iso_date(v: Any) -> date | None:
+    if isinstance(v, date) and not isinstance(v, datetime):
+        return v
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, str) and v:
+        try:
+            return date.fromisoformat(v[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_iso_dt(v: Any) -> datetime | None:
+    if isinstance(v, datetime):
+        return v
+    if isinstance(v, str) and v:
+        try:
+            return datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _env_field(env: Any, key: str, default: Any = None) -> Any:
+    if isinstance(env, dict):
+        return env.get(key, default)
+    return getattr(env, key, default)
+
+
 def check_data_freshness(
     data: dict[str, Any],
     *,
     max_age_days: dict[str, int] | None = None,
     today: date | None = None,
 ) -> tuple[bool, list[str]]:
-    """Verify prices, latest results, and announcements/news are fresh enough to allow a BUY."""
+    """Verify prices, latest results, and announcements/news are fresh enough to allow a BUY.
+
+    Accepts either `DataEnvelope` values or serialized `Pipeline.run()["freshness"]` dicts.
+    """
     today = today or date.today()
     now_utc = datetime.now(UTC)
     limits = {**DEFAULT_MAX_AGE_DAYS, **(max_age_days or {})}
     stale: list[str] = []
 
     p_env = data.get("prices")
-    if p_env is None or not getattr(p_env, "ok", False) or getattr(p_env, "stale", False):
+    if p_env is None or not _env_field(p_env, "ok", False) or _env_field(p_env, "stale", False):
         stale.append("price data missing or marked stale")
     else:
-        p_as_of = getattr(p_env, "as_of", None)
-        if p_as_of is None and hasattr(p_env, "data") and p_env.data is not None and not p_env.data.empty:
-            p_as_of = p_env.data.index[-1].date()
+        p_as_of = _parse_iso_date(_env_field(p_env, "as_of"))
+        if p_as_of is None and not isinstance(p_env, dict):
+            raw_df = getattr(p_env, "data", None)
+            if raw_df is not None and hasattr(raw_df, "empty") and not raw_df.empty:
+                p_as_of = raw_df.index[-1].date()
         if isinstance(p_as_of, date) and (today - p_as_of).days > int(limits["prices"]):
             stale.append(f"price bar outdated ({p_as_of}, >{limits['prices']}d old)")
 
     f_env = data.get("fundamentals")
-    if f_env is None or not getattr(f_env, "ok", False) or getattr(f_env, "stale", False):
+    if f_env is None or not _env_field(f_env, "ok", False) or _env_field(f_env, "stale", False):
         stale.append("fundamentals missing or marked stale")
     else:
         r_env = data.get("latest_result")
-        if r_env is not None and getattr(r_env, "ok", False) and isinstance(getattr(r_env, "data", None), dict):
-            res_end = r_env.data.get("period_end")
-            fund_as_of = getattr(f_env, "as_of", None)
+        if r_env is not None and _env_field(r_env, "ok", False):
+            r_data = r_env if isinstance(r_env, dict) else getattr(r_env, "data", None)
+            res_end = _parse_iso_date(r_data.get("period_end") if isinstance(r_data, dict) else None)
+            fund_as_of = _parse_iso_date(_env_field(f_env, "as_of"))
             if isinstance(res_end, date) and isinstance(fund_as_of, date) and res_end > fund_as_of:
                 stale.append(f"fundamentals outdated (quarter {fund_as_of} < latest NSE result {res_end})")
 
@@ -468,10 +550,10 @@ def check_data_freshness(
         env = data.get(key)
         if env is None:
             continue
-        if getattr(env, "stale", False):
+        if _env_field(env, "stale", False):
             stale.append(f"{key} marked stale")
             continue
-        fetched = getattr(env, "fetched_at", None)
+        fetched = _parse_iso_dt(_env_field(env, "fetched_at"))
         if isinstance(fetched, datetime):
             f_utc = fetched.replace(tzinfo=UTC) if fetched.tzinfo is None else fetched.astimezone(UTC)
             age_d = (now_utc - f_utc).total_seconds() / 86400.0
