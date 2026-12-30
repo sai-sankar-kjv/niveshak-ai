@@ -127,6 +127,26 @@ def test_health_page(client):
     assert c.get("/health").status_code == 200
 
 
+def test_health_page_expires_old_circuits_and_marks_recovered_errors(client, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from niveshak.data import service
+    from niveshak.data.cache import Store
+    from niveshak.data.router import CircuitBreaker
+
+    store = Store(f"sqlite:///{tmp_path / 'health.db'}")
+    CircuitBreaker(store, failures=1, cooldown_min=-1).failure("expired", "boom")
+    CircuitBreaker(store, failures=1, cooldown_min=60).failure("cooling", "boom")
+    recovered = CircuitBreaker(store, failures=3)
+    recovered.failure("recovered", "boom")
+    recovered.success("recovered")
+    monkeypatch.setattr(service, "get_service", lambda: SimpleNamespace(health=store.all_health))
+
+    assert [h["provider"] for h in store.all_health() if h["open_until"]] == ["cooling"]
+    page = client[0].get("/health").text
+    assert "Circuit Open (1)" in page and "Recovered. Old failure" in page and " IST: boom" in page
+
+
 def test_alerts_page(client):
     c, _ = client
     r = c.get("/alerts")

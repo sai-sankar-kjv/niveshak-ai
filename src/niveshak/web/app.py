@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import threading
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -279,6 +281,13 @@ def report_pdf(day: str, symbol: str, format: str | None = None):  # noqa: A002
     )
 
 
+def _ist(ts: datetime | None) -> str | None:
+    """Format a stored UTC timestamp (naive from SQLite) for display."""
+    if not ts:
+        return None
+    return ts.replace(tzinfo=ts.tzinfo or UTC).astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M IST")
+
+
 @app.get("/health", response_class=HTMLResponse)
 def health(request: Request):
     from niveshak.agents.llm import llm_ready
@@ -286,7 +295,8 @@ def health(request: Request):
 
     s = get_settings()
     llm = [(r, s["llm"][r], *llm_ready(s["llm"][r])) for r in ("quick_model", "deep_model")]
-    return templates.TemplateResponse(request, "health.html", {"rows": get_service().health(), "llm": llm})
+    rows = [{**h, **{k: _ist(h.get(k)) for k in ("open_until", "last_ok", "last_failure")}} for h in get_service().health()]
+    return templates.TemplateResponse(request, "health.html", {"rows": rows, "llm": llm})
 
 
 @app.get("/learning", response_class=HTMLResponse)
@@ -510,6 +520,14 @@ def _explorer_page_context(explorer_db: Path | None = None) -> dict:
             else []
         )
         runs = _rows("SELECT * FROM explorer_runs ORDER BY started_at DESC LIMIT 20") if "explorer_runs" in tables else []
+        pending = (
+            _rows(
+                "SELECT book_id, side, symbol, target_session_date FROM swarm_intents "
+                "WHERE status IN ('PLANNED', 'DEFERRED') ORDER BY target_session_date, id"
+            )
+            if "swarm_intents" in tables
+            else []
+        )
         latest_evening = next((r for r in runs if r.get("slot") == "evening"), runs[0] if runs else None)
         mood = json.loads(latest_evening["mood_json"]) if latest_evening and latest_evening.get("mood_json") else {}
         sectors = json.loads(latest_evening["sectors_json"]) if latest_evening and latest_evening.get("sectors_json") else []
@@ -627,8 +645,32 @@ def _explorer_page_context(explorer_db: Path | None = None) -> dict:
     except Exception:  # noqa: BLE001 - dashboard still renders if Phase 1 DB unavailable
         pass
 
+    # Checked by plist name: `sandbox/` is not part of the packaged app, so it is not imported here.
+    agents = Path.home() / "Library" / "LaunchAgents"
+    installed = sum((agents / f"com.niveshak.explorer.{s}.plist").exists() for s in ("evening", "premarket", "execute"))
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    today = now.date().isoformat()
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for p in pending:
+        book = "Explorer" if p["book_id"] == e_id else "Baseline"
+        grouped.setdefault((book, str(p["target_session_date"])), []).append(f"{p['side']} {p['symbol']}")
+    last = runs[0] if runs else None
+    run_status = {
+        "schedule": {0: "off", 3: "on"}.get(installed, "partly installed"),
+        "last_run": last and {
+            "slot": last["slot"],
+            "status": last["status"],
+            "at": _ist(datetime.fromisoformat(last["completed_at"] or last["started_at"])),
+        },
+        "pending": [
+            {"book": book, "date": day, "orders": orders, "missed": (day, "15:15") < (today, now.strftime("%H:%M"))}
+            for (book, day), orders in grouped.items()
+        ],
+    }
+
     return {
         "initialized": True,
+        "run_status": run_status,
         "db_path": str(db_path),
         "start_date": start_date,
         "explorer_book": e_book,

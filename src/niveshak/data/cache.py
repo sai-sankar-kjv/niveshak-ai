@@ -274,9 +274,14 @@ class Store:
         return d
 
     def all_health(self) -> list[dict]:
+        """All provider rows; an elapsed cooldown reports ``open_until=None``, matching ``CircuitBreaker.is_open``."""
         with self.engine.connect() as c:
             rows = c.execute(select(health_table).order_by(health_table.c.provider)).mappings().all()
-        return [dict(r) for r in rows]
+        now = datetime.now(UTC)
+        return [
+            {**r, "open_until": r["open_until"] if r["open_until"] and _aware(r["open_until"]) > now else None}
+            for r in rows
+        ]
 
     def save_health(self, provider: str, **values: Any) -> None:
         with self._lock, self.engine.begin() as c:

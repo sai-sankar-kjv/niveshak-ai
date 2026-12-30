@@ -391,6 +391,26 @@ def test_evening_fail_closed_and_premarket_cancels_bad_news_and_web_readonly(tmp
     assert "Cash conversion and debt make immediate entry unattractive." in resp.text
 
 
+def test_dashboard_shows_schedule_off_and_missed_orders(tmp_path, monkeypatch):
+    from niveshak.web import app as web_app
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    db = tmp_path / "explorer.db"
+    estore = ExplorerStore(db)
+    estore.books.ensure_book("sandbox_rules_baseline", kind="sim")
+    estore.books.create_intent(
+        "sandbox_rules_baseline", target_session_date=date(2020, 1, 2), symbol="MISSED",
+        instrument_token="SIM:MISSED", industry="Textiles", side="BUY", action="BUY", qty=1, decision_price=100.0,
+    )
+    orig_ctx = web_app._explorer_page_context
+    monkeypatch.setattr(web_app, "_explorer_page_context", lambda: orig_ctx(db))
+
+    text = TestClient(web_app.app).get("/explorer").text
+    assert "Schedule off" in text and "Last run: never" in text
+    assert "1 unfilled order(s) for 2020-01-02" in text and "fill time has passed" in text
+    assert "BUY MISSED" in text
+
+
 def test_track3_isolation_and_spdx_headers():
     import ast
 

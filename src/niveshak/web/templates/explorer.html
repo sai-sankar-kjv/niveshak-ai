@@ -15,6 +15,24 @@
 </section>
 {% else %}
 
+{% if run_status %}
+<section class="card" style="margin-bottom:1.25rem;">
+  <strong>Schedule {{ run_status.schedule }}</strong>
+  {% if run_status.schedule == 'off' %}<span class="muted">· Explorer is not running on its own, so nothing is being checked or filled.</span>{% endif %}
+  <div class="muted" style="font-size:.85rem;margin-top:.35rem;">
+    Last run: {% if run_status.last_run %}{{ run_status.last_run.slot }} at {{ run_status.last_run.at }} ({{ run_status.last_run.status }}){% else %}never{% endif %}
+  </div>
+  {% for g in run_status.pending %}
+  <div style="font-size:.85rem;margin-top:.35rem;">
+    {{ g.book }}: {{ g.orders | length }} unfilled order(s) for {{ g.date }}{% if g.missed %} <strong>(fill time has passed)</strong>{% endif %}
+    <span class="muted">· {{ g.orders | join(', ') }}</span>
+  </div>
+  {% else %}
+  <div class="muted" style="font-size:.85rem;margin-top:.35rem;">No pending orders.</div>
+  {% endfor %}
+</section>
+{% endif %}
+
 <div class="grid-3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;margin-bottom:1.25rem;">
   <section class="card">
     <div class="muted" style="font-size:.8rem;text-transform:uppercase;">Market Mood ({{ mood.as_of or 'n/a' }})</div>

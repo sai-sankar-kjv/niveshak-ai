@@ -106,7 +106,9 @@
           <td class="t-right mono" data-val="{{ h.consecutive_failures }}">{{ h.consecutive_failures }}</td>
           <td class="mono muted">{{ h.open_until or '–' }}</td>
           <td class="mono muted" data-val="{{ h.last_ok or '' }}">{{ h.last_ok or '–' }}</td>
-          <td class="neg" style="max-width:380px;word-break:break-word">{{ (h.last_error or '')[:180] or '–' }}</td>
+          <td class="{{ 'neg' if h.consecutive_failures else 'muted' }}" style="max-width:380px;word-break:break-word">
+            {% if h.last_error %}{{ 'Failed' if h.consecutive_failures else 'Recovered. Old failure' }} {{ h.last_failure or '' }}: {{ h.last_error[:180] }}{% else %}–{% endif %}
+          </td>
         </tr>
         {% endfor %}
       </tbody>
