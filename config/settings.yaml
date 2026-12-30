@@ -19,6 +19,7 @@ providers:
     nsearchives.nseindia.com: 0.3
     api.bseindia.com: 0.5
     www.bseindia.com: 1.0
+    api.gdeltproject.org: 5.0   # GDELT's published limit; faster calls get HTTP 429
   breaker_failures: 3
   breaker_cooldown_min: 15
 
