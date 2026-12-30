@@ -166,3 +166,18 @@ def test_http_client_shared_429_cooldown_pauses_same_host_only(monkeypatch):
     # Subsequent request to Screener respects min_interval + jitter (3.0 + 0.25s)
     cli._throttle("www.screener.in")
     assert slept[-1] == pytest.approx(3.25)
+
+
+def test_strict_news_falls_through_a_wrong_company_answer_and_is_cached_apart(store, monkeypatch):
+    from niveshak.data.providers import news
+    from niveshak.data.service import DataService
+    from niveshak.models import NewsItem
+
+    monkeypatch.setattr(news, "bing", lambda *_: [NewsItem(title="Bank of India reports fraud")])
+    monkeypatch.setattr(news, "et_markets", lambda *_: [NewsItem(title="Bank of Maharashtra hit by cyber attack")])
+    ds = DataService(store=store)
+    loose = ds.news("Bank of Maharashtra", "MAHABANK")  # unchanged behaviour, used by the Trading Kernel
+    strict = ds.news("Bank of Maharashtra", "MAHABANK", strict=True)
+    assert [i.title for i in loose.data] == ["Bank of India reports fraud"]
+    assert [i.title for i in strict.data] == ["Bank of Maharashtra hit by cyber attack"]
+    assert ds.news("Bank of Maharashtra", "MAHABANK").data[0].title == "Bank of India reports fraud"

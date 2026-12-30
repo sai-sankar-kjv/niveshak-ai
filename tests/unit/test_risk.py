@@ -256,6 +256,9 @@ def test_security_incident_detector_reads_titles_and_pdf_names_but_not_denials_o
         "Intimation of cyber security incident", "Hackers dupe company of Rs 2 crore",
         "Bank hit by cyber attack; no leak of customer data", "Bank denies negligence after Rs 92 crore cyber fraud",
         "Company reports ransomware attack, says no breach of client data",
+        "Bank denies customer data leak after cyber attack",
+        "Company denies data breach following ransomware attack",
+        "Bank denies customer data compromise amid malware incident",
     ):
         assert hit(title), title
     for title in (
@@ -304,7 +307,5 @@ def test_security_incidents_keep_the_naming_pdf_and_become_a_memo_warning_withou
     assert names_company("New India Assurance posts profit", "The New India Assurance Company Ltd.", "NIACL")
     assert not names_company("The central bank warns on inflation", "Central Bank of India", "CENTRALBK")
     assert not names_company("State Bank of Pakistan raises rates", "State Bank of India", "SBIN")
-    # Partial denial ("denies data leak after cyber attack") is still a confirmed cyber attack.
-    assert macro.is_security_incident(NewsItem(title="Bank denies customer data leak after cyber attack"))
-    assert macro.is_security_incident(NewsItem(title="Company denies data breach following ransomware attack"))
-
+    assert names_company("Ramco Cements shares rise", "The Ramco Cements Ltd.", "RAMCOCEM")
+    assert names_company("Union Bank shares fall", "Union Bank of India", "UNIONBANK")

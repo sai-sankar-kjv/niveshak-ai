@@ -12,7 +12,7 @@ from niveshak.cli import app
 from niveshak.config import get_settings
 from niveshak.data.cache import Store
 from niveshak.data.providers.yahoo import MACRO_PROXIES, NIFTY500
-from niveshak.models import DataEnvelope, InvestmentMemo, NewsItem, Rating
+from niveshak.models import DataEnvelope, Instrument, InvestmentMemo, NewsItem, Rating
 from niveshak.watch import monitor, notify, schedule
 
 
@@ -69,14 +69,17 @@ class _FakeDS:
         self._deals = large_deals or {}
         self._news = news_items or {}
 
-    def news(self, name: str, symbol: str, refresh: bool = False) -> DataEnvelope:
+    def news(self, name: str, symbol: str, refresh: bool = False, *, strict: bool = False) -> DataEnvelope:
         return DataEnvelope(dataset="news", data=self._news.get(symbol, []), source="fake")
 
     def bhavcopy(self, refresh: bool = False) -> DataEnvelope:
         return DataEnvelope(dataset="bhavcopy", data=self._bhav, source="fake")
 
     def corporate_actions(self, symbol: str, refresh: bool = False) -> DataEnvelope:
-        return DataEnvelope(dataset="corp_actions", data=self._actions.get(symbol, []), source="fake")
+        actions = self._actions.get(symbol, [])
+        if isinstance(actions, str):  # a router warning instead of data, as for an empty or failed NSE fetch
+            return DataEnvelope(dataset="corp_actions", data=None, warnings=[actions])
+        return DataEnvelope(dataset="corp_actions", data=actions, source="fake")
 
     def index_prices(self, ticker: str, refresh: bool = False) -> DataEnvelope:
         if ticker == NIFTY500:
@@ -962,6 +965,8 @@ def test_watch_incident_alerts_once_per_window_escalates_and_judges_each_item_on
     later = NewsItem(title="SAMPLE says cyber attack leaked customer data", published=datetime(2026, 12, 24, 10, 0))
     ds._news["SAMPLE"] = [later]
     assert _cats(run(thu), "security_incident", "adverse_news") == [("security_incident", "critical")]
+    escalated = next(a for a in wstore.recent_alerts() if a["severity"] == "critical")
+    assert "leaked customer data" in escalated["detail"]  # quotes the report rated critical, not the old filing
     penalty = NewsItem(title="RBI imposed penalty order after cyber incident", published=datetime(2026, 12, 24, 11, 0),
                        kind="announcement")
     ds._anns["SAMPLE"] = [filing, penalty]
@@ -974,6 +979,17 @@ def test_watch_incident_alerts_once_per_window_escalates_and_judges_each_item_on
     rep_off = monitor.run_watch(ds, pf, off, today=thu, force=True, dry_run=True, use_llm=False,
                                 reports_root=tmp_path / "r")
     assert _cats(rep_off, "security_incident") == []
+
+    # A holding with no memo still matches headlines that use the company's name rather than the ticker.
+    ds.resolve = lambda sym: Instrument(symbol=sym, name="Newly Bought Bank Ltd.")
+    ds._prices["NBB"] = _price_df([100.0] * 220, thu)
+    ds._news["NBB"] = [NewsItem(title="Newly Bought Bank hit by cyber attack", published=datetime(2026, 12, 24, 9, 0))]
+    new_pf = {"holdings": [{"symbol": "NBB", "qty": 1, "avg_cost": 100.0, "buy_date": thu}]}
+    looked_up: list[str] = []
+    ds.news = lambda name, symbol, **kw: looked_up.append(name) or _FakeDS.news(ds, name, symbol)
+    rep_new = monitor.run_watch(ds, new_pf, get_settings(), today=thu, dry_run=True, use_llm=False,
+                                reports_root=tmp_path / "r")
+    assert looked_up == ["Newly Bought Bank Ltd."] and _cats(rep_new, "security_incident")
 
 
 def test_watch_slow_fall_alerts_once_per_fall_and_rearms_only_after_recovery(tmp_path, monkeypatch):
@@ -1029,6 +1045,17 @@ def test_watch_fills_missing_bars_from_nse_and_flags_stale_prices(tmp_path):
     assert run(gap, bhav=nse(mon, 97.0, 100.0)) == set()
     assert run(gap, bhav=nse(tue, 94.0, 100.0)) == {"price_shock"}
     assert run(gap) == {"stale_data"}  # no NSE file: report the gap instead of silently skipping the check
+    # A split in the middle of a long gap is found too.
+    wide = full.drop(full.index[-6:-1])
+    mid = {"GAP": [{"subject": "Bonus 4:1", "ex_date": "10-Dec-2026"}]}
+    assert run(wide, bhav=nse(tue, 94.0, 100.0), actions=mid) == {"stale_data"}
+    # A failed corporate-actions fetch cannot rule out a split; NSE answering "none" can.
+    failed = {"GAP": "nse_corp_actions: failed (HttpError: 403)"}
+    none = {"GAP": "nse_corp_actions: no data (empty result)"}
+    halved = _price_df([50.0] * 219 + [47.0], tue)  # Yahoo adjusted for a 2:1 split, NSE's raw close did not
+    assert run(halved, bhav=nse(tue, 47.0, 100.0), actions=failed) == {"stale_data"}
+    assert run(gap, bhav=nse(tue, 94.0, 100.0), actions=failed) == {"stale_data"}
+    assert run(gap, bhav=nse(tue, 94.0, 100.0), actions=none) == {"price_shock"}
     # No gap, but NSE's raw close differs on an ex-dividend date: keep Yahoo's adjusted previous close.
     dividend = {"GAP": [{"subject": "Dividend - Rs 8", "ex_date": "15-Dec-2026"}]}
     assert run(_price_df([100.0] * 219 + [92.0, 90.0], tue), bhav=nse(tue, 90.0, 100.0), actions=dividend) == set()

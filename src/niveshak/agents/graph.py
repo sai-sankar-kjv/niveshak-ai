@@ -26,7 +26,6 @@ from niveshak.agents.claims import check_facts
 from niveshak.agents.llm import llm_ready
 from niveshak.analytics import fundamentals, macro, risk, tax, technicals
 from niveshak.config import ROOT, get_settings
-from niveshak.data.providers.news import names_company
 from niveshak.data.service import DataService, get_service
 from niveshak.models import AnalystReport, Facts, Instrument, InvestmentMemo, NewsItem, Rating
 
@@ -150,12 +149,6 @@ class Pipeline:
         if not data["prices"].ok:
             raise RuntimeError(f"no price data for {st['symbol']}: {data['prices'].warnings}")
         self._rt(st)["data"] = data
-        if macro.incident_lookback(self.s) is not None and "news" in data and data["news"].ok:
-            # Filtered here so scoring, research evidence and the timeline never see another company's headline.
-            inst = st["instrument"]
-            data["news"] = data["news"].model_copy(update={"data": [
-                n for n in data["news"].data if names_company(n.title, inst.name, inst.symbol)
-            ]})
         # Capture lightweight freshness snapshot in State so callers (e.g. Explorer) inspect full data freshness
         # cleanly even after Pipeline.run()'s finally block pops self._runtime[run_id].
         freshness: dict[str, Any] = {}

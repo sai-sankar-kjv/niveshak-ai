@@ -124,10 +124,6 @@ _DENIAL_RE = re.compile(
     rf"|\bno\s+such\s+(?:breach|incident|{_INCIDENT})\b",
     re.IGNORECASE,
 )
-_CONFIRMED_AFTER_RE = re.compile(
-    rf"\b(?:after|following|amid|during)\b[^.;:]{{0,60}}?\b{_INCIDENT}\b",
-    re.IGNORECASE,
-)
 _VENDOR_PR_RE = re.compile(
     r"\b(?:launch(?:es|ed|ing)?|unveil(?:s|ed)?|introduc(?:es|ed|ing)|partner(?:s|ed|ship)?|collaborat(?:es|ed|ion)"
     r"|teams?\s+up|award(?:s|ed)?|recogni[sz]ed|command\s+cent(?:er|re)|donat(?:es|ed|ion)|foundation\s+commits"
@@ -135,6 +131,8 @@ _VENDOR_PR_RE = re.compile(
     re.IGNORECASE,
 )
 _VICTIM_RE = re.compile(r"\b(?:hit|hits|suffer(?:s|ed)?|victim|affected|ransom\s+demand)\b", re.IGNORECASE)
+# "denies data leak after cyber attack" denies a consequence, not the attack named after the connective.
+_CONFIRMED_RE = re.compile(rf"\b(?:after|following|amid|during)\b[^.;:]{{0,60}}?\b{_INCIDENT}\b", re.IGNORECASE)
 _VERIFICATION_TAIL_RE = re.compile(r"the response from the company is (?:awaited|attached).*$", re.IGNORECASE)
 EXCHANGE_TICKERS = {"BSE", "NSE"}  # headlines like "informs BSE of cyber incident" are about another company
 
@@ -154,9 +152,7 @@ def _incident_text(item: NewsItem) -> str:
 def is_security_incident(item: NewsItem) -> bool:
     """True when a filing or headline reports a cyber/data incident (title or attached PDF file name)."""
     text = _incident_text(item)
-    if not _INCIDENT_RE.search(text):
-        return False
-    if _DENIAL_RE.search(text) and not _CONFIRMED_AFTER_RE.search(text):
+    if not _INCIDENT_RE.search(text) or (_DENIAL_RE.search(text) and not _CONFIRMED_RE.search(text)):
         return False
     return not (_VENDOR_PR_RE.search(text) and not _VICTIM_RE.search(text))
 

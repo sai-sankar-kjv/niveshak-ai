@@ -480,19 +480,26 @@ class DataService:
             refresh=refresh,
         )
 
-    def news(self, name: str, symbol: str, refresh: bool = False) -> DataEnvelope:
+    def news(self, name: str, symbol: str, refresh: bool = False, *, strict: bool = False) -> DataEnvelope:
+        """``strict`` matches the company inside the provider chain, so a wrong-company-only answer falls through to
+        the next provider. It is cached apart from the looser results the Trading Kernel uses."""
         short = (name or symbol).replace(" Ltd.", "").replace(" Limited", "").replace(" Ltd", "").strip()
         q = f'"{short}" share'
+        # A headline is relevant if it names the symbol, the full short name, or its first two words.
+        keys = {symbol.lower(), short.lower(), " ".join(short.lower().split()[:2])}
 
         def relevant(items):
-            kept = [i for i in news.dedupe(items) if news.names_company(i.title, name, symbol)]
+            kept = [
+                i for i in news.dedupe(items)
+                if (news.names_company(i.title, name, symbol) if strict else any(k in i.title.lower() for k in keys))
+            ]
             if not kept:
                 raise NoData("no relevant headlines")
             return kept[:25]
 
         return self.router.fetch(
             "news",
-            symbol,
+            f"{symbol}:strict" if strict else symbol,
             [
                 Provider("bing_news", lambda: relevant(news.bing(self.http, q))),
                 Provider("et_markets", lambda: relevant(news.et_markets(self.http))),
@@ -767,7 +774,9 @@ class DataService:
             "benchmark": lambda: self.index_prices(yahoo.NIFTY500),
             "fundamentals": lambda: self.fundamentals(sym, refresh),
             "announcements": lambda: self.announcements(sym, refresh),
-            "news": lambda: self.news(inst.name or sym, sym, refresh),
+            "news": lambda: self.news(
+                inst.name or sym, sym, refresh, strict=bool((cfg.get("incidents") or {}).get("enabled"))
+            ),
             "macro": lambda: self.macro(refresh),
             "fii_dii": lambda: self.fii_dii(refresh),
             "microstructure": lambda: self.microstructure(inst, refresh, ipo_lockin_cliff_days=cliff_days),

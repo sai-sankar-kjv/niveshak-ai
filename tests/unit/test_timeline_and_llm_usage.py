@@ -314,7 +314,7 @@ def test_sanitize_untrusted_text_and_freshness_gate():
     assert cleaned.startswith("<untrusted_data>") and cleaned.endswith("</untrusted_data>")
 
     today = date(2026, 12, 29)
-    now = datetime.now(UTC)
+    now = datetime(2026, 12, 29, 12, 0, tzinfo=UTC)  # freshness is judged as of `today`, not the real clock
     fresh_data = {
         "prices": DataEnvelope(dataset="prices", data=pd.DataFrame({"Close": [100.0]}), as_of=date(2026, 12, 28), fetched_at=now),
         "fundamentals": DataEnvelope(dataset="fundamentals", data={"ok": True}, as_of=date(2026, 9, 30), fetched_at=now),

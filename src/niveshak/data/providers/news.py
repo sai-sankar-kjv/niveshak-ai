@@ -62,18 +62,24 @@ def dedupe(items: list[NewsItem]) -> list[NewsItem]:
     return out
 
 
+_GENERIC_PREFIXES = {
+    "central bank", "state bank", "new india", "general insurance", "life insurance", "gujarat state", "south indian",
+    "indian energy", "indian metals", "indian renewable", "share india",
+}
+
+
 def names_company(title: str, name: str | None, symbol: str) -> bool:
-    """Stricter than a loose prefix check: strips leading 'The ' and skips generic prefixes like 'bank of' or 'central bank'."""
+    """Stricter than the default ``DataService.news`` relevance: no generic prefixes such as "bank of" or "state bank"."""
     short = re.sub(r"\s+(?:ltd|limited)\.?$", "", (name or symbol).strip(), flags=re.I).strip().lower()
-    short = re.sub(r"^the\s+", "", short)
+    short = short.removeprefix("the ")
     words = short.split()
     keys = {symbol.lower(), short}
-    if (
-        len(words) >= 2
-        and words[1] not in {"of", "and", "&", "the"}
-        and not (len(words) >= 3 and words[2] == "of")
-    ):
-        keys.add(" ".join(words[:2]))
+    if len(words) >= 2 and words[1] not in {"of", "and", "&", "the"}:
+        prefix = " ".join(words[:2])
+        if prefix not in _GENERIC_PREFIXES:
+            keys.add(prefix)
+        elif len(words) > 2 and words[2] != "of":
+            keys.add(" ".join(words[:3]))
     text = title.lower().replace("\u2019", "'")
     return any(re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text) for k in keys if k)
 
