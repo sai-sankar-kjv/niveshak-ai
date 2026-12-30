@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 
 import httpx
 
+from niveshak.analytics.macro import incident_flag
 from niveshak.config import ROOT
 
 if TYPE_CHECKING:
@@ -489,7 +490,7 @@ def dispatch_markdown(
 
 
 def dispatch_notifications(report: WatchReport, watch_cfg: dict) -> dict[str, tuple[bool, str]]:
-    """Send WatchReport across all enabled channels independently."""
+    """Send WatchReport across all enabled channels independently; an undelivered report is queued for retry."""
     msg = format_report_markdown(report)
     top = report.alerts[0].title if report.alerts else "Portfolio alert"
     return dispatch_markdown(
@@ -601,6 +602,8 @@ def format_scan_digest(
         stop = f"stop Rs {m.invalidation_price:,.0f}" if m.invalidation_price else ""
         mom_s = f"mom {mom:+.0f}% (p{pct:.0f})" if (mom is not None and pct is not None) else ""
         flag_s = f" · ⚠️ flags: {', '.join(flags)}" if flags else ""
+        incident = incident_flag(m)
+        flag_s += f" · ⚠️ {incident}" if incident else ""
         tag_s = " *(held)*" if m.symbol in held else (" ⭐ *(watchlist)*" if m.symbol in watch else "")
         parts = [p for p in (m.industry or "", px, f"score {m.composite_score}", mom_s, stop) if p]
         return f"- {prefix}**`{m.symbol}`**{tag_s}: " + " · ".join(parts) + flag_s

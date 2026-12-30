@@ -52,8 +52,14 @@ class _FakeDS:
         announcements: dict[str, list[NewsItem]] | None = None,
         large_deals: dict[str, list[dict]] | None = None,
         news_items: dict[str, list[NewsItem]] | None = None,
+        bhav: pd.DataFrame | None = None,
+        actions: dict[str, list[dict]] | None = None,
+        stale: bool = False,
     ):
         self.store = store
+        self._bhav = bhav
+        self._actions = actions or {}
+        self._stale = stale
         self._prices = prices
         self._bench = bench
         self._vix = vix
@@ -66,9 +72,15 @@ class _FakeDS:
     def news(self, name: str, symbol: str, refresh: bool = False) -> DataEnvelope:
         return DataEnvelope(dataset="news", data=self._news.get(symbol, []), source="fake")
 
-    def index_prices(self, ticker: str) -> DataEnvelope:
+    def bhavcopy(self, refresh: bool = False) -> DataEnvelope:
+        return DataEnvelope(dataset="bhavcopy", data=self._bhav, source="fake")
+
+    def corporate_actions(self, symbol: str, refresh: bool = False) -> DataEnvelope:
+        return DataEnvelope(dataset="corp_actions", data=self._actions.get(symbol, []), source="fake")
+
+    def index_prices(self, ticker: str, refresh: bool = False) -> DataEnvelope:
         if ticker == NIFTY500:
-            return DataEnvelope(dataset="prices", data=self._bench, source="fake")
+            return DataEnvelope(dataset="prices", data=self._bench, source="fake", stale=self._stale)
         if ticker == MACRO_PROXIES["india_vix"]:
             df = _price_df([self._vix] * 5, self._bench.index[-1].date())
             return DataEnvelope(dataset="prices", data=df, source="fake")
@@ -76,7 +88,7 @@ class _FakeDS:
 
     def prices(self, symbol: str, refresh: bool = False) -> DataEnvelope:
         df = self._prices.get(symbol)
-        return DataEnvelope(dataset="prices", data=df, source="fake" if df is not None else None)
+        return DataEnvelope(dataset="prices", data=df, source="fake" if df is not None else None, stale=self._stale)
 
     def surveillance(self, refresh: bool = False) -> DataEnvelope:
         return DataEnvelope(dataset="surveillance", data=self._surv, source="fake")
@@ -407,7 +419,7 @@ def test_watch_daily_news_triage_batches_llm_escalates_critical_and_falls_back(t
             "PHARMA1": [
                 NewsItem(title="PHARMA1 gets USFDA Form 483 with 5 observations at Hyderabad plant",
                          source="ET Markets", published=datetime(2026, 12, 23, 17, 30), url="https://et.example/1"),
-                NewsItem(title="5 pharma stocks to watch today", source="Bing",
+                NewsItem(title="5 pharma stocks to watch today: PHARMA1 and peers", source="Bing",
                          published=datetime(2026, 12, 23, 10, 0)),
                 NewsItem(title="Old USFDA warning letter from last year", source="Bing",
                          published=datetime(2025, 11, 1, 10, 0)),  # stale (>48h) -> must be ignored!
@@ -799,6 +811,147 @@ def test_offline_failure_alert_spools_redacted_mac_fallback_and_flushes_when_onl
     assert st_on == {"sent": 1, "remaining": 0}
     assert not outbox.exists()
     assert len(tg_sent) == 1 and "Delayed message" in tg_sent[0] and "DNS failed" in tg_sent[0]
+
+
+def _cats(rep, *wanted):
+    return [(a.category, a.severity) for a in rep.alerts if a.category in wanted]
+
+
+def test_watch_incident_alerts_once_per_window_escalates_and_judges_each_item_once(tmp_path, monkeypatch):
+    thu = date(2026, 12, 24)
+    store = Store(f"sqlite:///{tmp_path / 'i.db'}")
+    wstore = monitor.WatchStore(store)
+    monkeypatch.setattr(notify, "dispatch_notifications", lambda rep, cfg: {"telegram": (True, "ok")})
+    title = "General Updates: Sample has informed the Exchange about Disclosure under Regulation 30"
+    filing = NewsItem(title=title, published=datetime(2026, 12, 19, 14, 0), kind="announcement",
+                      url="https://nse.example/SAMPLE_Cyber_breach_incident.pdf")
+    others = [f"CO{i}" for i in range(6)]  # 6 x 8 = 48 headlines, above the 40-item triage cap
+    news = {sym: [NewsItem(title=f"{sym} update {n}", published=datetime(2026, 12, 24, 9, n)) for n in range(8)]
+            for sym in others}
+    ds = _FakeDS(
+        store,
+        prices={s: _price_df([100.0] * 220, thu) for s in ["SAMPLE", *others]},
+        bench=_bull_bench(thu),
+        announcements={"SAMPLE": [filing]},
+        news_items=news,
+    )
+    pf = {"holdings": [{"symbol": s, "qty": 1, "avg_cost": 100.0, "buy_date": date(2026, 12, 23)}
+                       for s in [*others, "SAMPLE"]]}
+    calls: list[list[dict]] = []
+    verdict = {"severity": None, "fail": True}
+
+    def triager(items, settings):
+        calls.append(items)
+        if verdict["fail"]:
+            raise RuntimeError("LLM down")
+        return [{"id": i["id"], "severity": verdict["severity"], "reason": "r"}
+                for i in items if i.get("incident") and verdict["severity"]]
+
+    def run(today, **kw):
+        kw.setdefault("use_llm", True)
+        return monitor.run_watch(ds, pf, get_settings(), today=today, news_triager=triager,
+                                 llm_runner=lambda *a: "deep", reports_root=tmp_path / "r", **kw)
+
+    def sent_incidents():
+        return [i for i in calls[-1] if i.get("incident")]
+
+    # AI failure: still a warning (not the 3-day filing rule), sent first, and not marked as judged.
+    first = run(thu)
+    assert _cats(first, "security_incident", "nse_filing") == [("security_incident", "warning")]
+    assert len(calls[-1]) == 40 and calls[-1][0]["incident"]
+    assert wstore.get_state("incident_judged") is None
+    # Dry run does not mark it either; a real AI success does, so it is not sent again.
+    verdict["fail"] = False
+    run(thu, dry_run=True)
+    assert wstore.get_state("incident_judged") is None
+    assert _cats(run(thu), "security_incident") == [] and len(sent_incidents()) == 1
+    run(thu)
+    assert sent_incidents() == []
+
+    # A new report rated critical escalates once; a later penalty filing still alerts on its own.
+    verdict["severity"] = "critical"
+    later = NewsItem(title="SAMPLE says cyber attack leaked customer data", published=datetime(2026, 12, 24, 10, 0))
+    ds._news["SAMPLE"] = [later]
+    assert _cats(run(thu), "security_incident", "adverse_news") == [("security_incident", "critical")]
+    penalty = NewsItem(title="RBI imposed penalty order after cyber incident", published=datetime(2026, 12, 24, 11, 0),
+                       kind="announcement")
+    ds._anns["SAMPLE"] = [filing, penalty]
+    after = run(thu)
+    assert _cats(after, "security_incident", "nse_filing", "adverse_news") == [("nse_filing", "critical")]
+    # Silent across the month boundary.
+    assert _cats(run(date(2027, 1, 4), use_llm=False), "security_incident") == []
+
+    off = {**get_settings(), "incidents": {"enabled": False}}
+    rep_off = monitor.run_watch(ds, pf, off, today=thu, force=True, dry_run=True, use_llm=False,
+                                reports_root=tmp_path / "r")
+    assert _cats(rep_off, "security_incident") == []
+
+
+def test_watch_slow_fall_alerts_once_per_fall_and_rearms_only_after_recovery(tmp_path, monkeypatch):
+    store = Store(f"sqlite:///{tmp_path / 's.db'}")
+    monkeypatch.setattr(notify, "dispatch_notifications", lambda rep, cfg: {"telegram": (True, "ok")})
+    days = iter(pd.bdate_range("2026-12-01", periods=12).date)
+
+    def run(last, *, sym="SLOW", today=None, dry_run=False, closes=None):
+        today = today or next(days)
+        closes = closes or [100.0] * 210 + [95.0] * 9 + [last]
+        ds = _FakeDS(store, prices={sym: _price_df(closes, today)}, bench=_bull_bench(today))
+        pf = {"holdings": [{"symbol": sym, "qty": 1, "avg_cost": 100.0, "buy_date": date(2026, 11, 2)}]}
+        rep = monitor.run_watch(ds, pf, get_settings(), today=today, dry_run=dry_run, use_llm=False,
+                                reports_root=tmp_path / "r")
+        return len(_cats(rep, "slow_fall"))
+
+    assert run(86.0) == 0                       # -14%
+    assert run(84.0, dry_run=True) == 1         # preview leaves no state behind
+    assert run(84.0) == 1
+    assert [run(86.0), run(83.0)] == [0, 0]     # chatter around the threshold
+    assert run(91.0) == 0                       # recovered above -10%: re-armed
+    assert run(84.0) == 1
+    assert run(100.0, sym="OTHER") == 0         # SLOW sold: its state is cleared
+    assert run(84.0) == 1
+    assert run(0, closes=[100.0] * 215 + [40.0] * 5) == 0  # unadjusted split, not a fall
+
+
+def test_watch_fills_missing_bars_from_nse_and_flags_stale_prices(tmp_path):
+    tue = date(2026, 12, 15)
+    store = Store(f"sqlite:///{tmp_path / 'p.db'}")
+    bench = _bull_bench(tue)
+    full = _price_df([100.0] * 218 + [100.0, 94.0], tue)  # ..., Fri 11, Mon 14, Tue 15
+    gap = full.drop(full.index[-2])                       # Mon 14 missing
+
+    def nse(day, close, prev_close):
+        return pd.DataFrame([{"date": day, "open": close, "high": close, "low": close, "close": close,
+                              "prev_close": prev_close, "volume": 1.0}], index=["GAP"])
+
+    def run(df, today=tue, **kw):
+        ds = _FakeDS(store, prices={"GAP": df}, bench=kw.pop("bench", bench), **kw)
+        pf = {"holdings": [{"symbol": "GAP", "qty": 1, "avg_cost": 100.0, "buy_date": date(2026, 11, 2)}]}
+        rep = monitor.run_watch(ds, pf, get_settings(), today=today, dry_run=True, use_llm=False,
+                                reports_root=tmp_path / "r")
+        return {a.category for a in rep.alerts} & {"price_shock", "stale_data"}
+
+    mon = date(2026, 12, 14)
+    assert run(full) == {"price_shock"}
+    # Today's bar missing: taken from NSE, unless the previous close disagrees (ex-date).
+    assert run(full.iloc[:-1], bhav=nse(tue, 94.0, 100.0)) == {"price_shock"}
+    assert run(full.iloc[:-1], bhav=nse(tue, 94.0, 97.0)) == {"stale_data"}
+    # Yesterday's bar missing: compare with NSE's previous close, not two days back.
+    assert run(gap, bhav=nse(tue, 94.0, 97.0)) == set()
+    assert run(gap, bhav=nse(mon, 97.0, 100.0)) == set()
+    assert run(gap, bhav=nse(tue, 94.0, 100.0)) == {"price_shock"}
+    assert run(gap) == {"stale_data"}  # no NSE file: report the gap instead of silently skipping the check
+    # No gap, but NSE's raw close differs on an ex-dividend date: keep Yahoo's adjusted previous close.
+    dividend = {"GAP": [{"subject": "Dividend - Rs 8", "ex_date": "15-Dec-2026"}]}
+    assert run(_price_df([100.0] * 219 + [92.0, 90.0], tue), bhav=nse(tue, 90.0, 100.0), actions=dividend) == set()
+    split = {"GAP": [{"subject": "Stock Split", "ex_date": "14-Dec-2026"}]}
+    assert run(gap, bhav=nse(tue, 94.0, 100.0), actions=split) == {"stale_data"}
+
+    # Offline cache warns on a trading day, stays quiet on a listed holiday; an unlisted holiday is not stale.
+    assert "stale_data" in run(full, stale=True)
+    xmas = date(2026, 12, 25)
+    assert "stale_data" not in run(_price_df([100.0] * 220, date(2026, 12, 24)), today=xmas, stale=True,
+                                   bench=_bull_bench(date(2026, 12, 24)))
+    assert "stale_data" not in run(full, today=date(2026, 12, 16))
 
 
 

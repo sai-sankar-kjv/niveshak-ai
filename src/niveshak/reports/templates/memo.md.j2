@@ -8,6 +8,10 @@
 | {{ k | replace("_", " ") | title }} | {{ v }} |
 {% endfor %}
 
+{% set incident = incident_note(m) %}{% if incident %}
+> ⚠️ **{{ incident }}**
+
+{% endif %}
 {% if m.human_review %}
 > ⚠️ **Human review requested:** {{ m.human_review }}
 

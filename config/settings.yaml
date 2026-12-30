@@ -167,6 +167,10 @@ research:
   transcripts: 2               # latest N concall transcripts ingested
   audit: true                  # deep-model entailment check of findings that cite transcripts/filings/news
 
+incidents:                     # cyber/data-incident warnings (watch alerts, memos, buy lists); never changes score or size
+  enabled: true                # always off for the Trading Kernel and Explorer
+  lookback_days: 30
+
 watch:                         # daily portfolio watchdog (`niveshak watch` & `niveshak schedule`)
   enabled: true
   schedule_hour: 18            # 18:30 IST (Mon-Fri): after NSE bhavcopy, delivery %, FII/DII & ASM/GSM publish
@@ -178,6 +182,9 @@ watch:                         # daily portfolio watchdog (`niveshak watch` & `n
   ltcg_alert_days: 30          # warning once per profitable lot within N days of 12m LTCG qualification
   vix_alert_threshold: 22.0    # warning when India VIX crosses above this threshold
   announcement_lookback_days: 3
+  slow_fall_sessions: 10       # multi-day fall check window (0 = off)
+  slow_fall_alert_pct: -15.0   # warning when a holding falls this much over the window
+  slow_fall_reset_pct: -10.0   # the same fall can alert again only after recovering above this
   news_triage: true            # 1 batched quick-model LLM call over fresh 48h holding headlines to catch adverse news early
   news_lookback_hours: 48
   learning_cadence: weekly     # weekly | monthly | off — run closed-loop learning & alert on pending shadow proposals

@@ -62,6 +62,17 @@ def dedupe(items: list[NewsItem]) -> list[NewsItem]:
     return out
 
 
+def names_company(title: str, name: str | None, symbol: str) -> bool:
+    """Stricter than ``DataService.news`` relevance: no generic two-word prefixes such as "bank of" or "oil &"."""
+    short = re.sub(r"\s+(?:ltd|limited)\.?$", "", (name or symbol).strip(), flags=re.I).strip().lower()
+    words = short.split()
+    keys = {symbol.lower(), short}
+    if len(words) >= 2 and words[1] not in {"of", "and", "&", "the"}:
+        keys.add(" ".join(words[:2]))
+    text = title.lower().replace("\u2019", "'")
+    return any(re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text) for k in keys if k)
+
+
 def bing(http: HttpClient, query: str) -> list[NewsItem]:
     return parse_rss(http.get(f"https://www.bing.com/news/search?q={quote_plus(query)}&format=rss").text, "Bing News")
 

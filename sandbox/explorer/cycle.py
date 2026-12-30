@@ -116,6 +116,7 @@ def _explorer_settings(base_settings: dict[str, Any] | None = None) -> dict[str,
     rcfg["latest_facts"] = True       # Explorer ALWAYS enables timeline + sanitization + fail-closed research
     rcfg["explorer_lessons"] = True   # Inject Explorer's strictly PIT L.<id> lessons from explorer.db
     s["research"] = rcfg
+    s["incidents"] = {"enabled": False}  # keep the Explorer experiment unchanged
     s["reports_dir"] = str(ROOT / "data" / "sandbox" / "explorer_reports")
     return s
 

@@ -231,3 +231,71 @@ def test_macro_event_signal_truncates_on_word_boundary():
     )
     ev_sig = [s for s in mf.signals if s.startswith("event:")][0]
     assert "…" in ev_sig and "(Listing (" not in ev_sig
+
+
+_REG30 = "General Updates: {} has informed the Exchange about Disclosure under Regulation 30 of SEBI (LODR) Regulations"
+_PDF = "https://nsearchives.nseindia.com/corporate/"
+
+
+def test_security_incident_detector_reads_titles_and_pdf_names_but_not_denials_or_vendor_releases():
+    from niveshak.models import NewsItem
+
+    def hit(title, url=None):
+        return macro.is_security_incident(NewsItem(title=title, url=url))
+
+    generic = _REG30.format("Maruti Suzuki India Limited")
+    for name in ("MARUTI_19072024_Intimationof_Cyberattack_signed.pdf", "BANK_CyberBreachIncident.pdf",
+                 "BANK_Letter%20to%20SE_Cyber%20breach.pdf", "BANK_ITSecurityIncident.pdf"):
+        assert hit(generic, _PDF + name), name
+    assert not hit(generic, _PDF + "BANK_Trading_window.pdf")
+    # Only PDF attachments are read, not article slugs.
+    assert not hit("Bank shares flat", "https://news.example/bank-cyber-attack-history")
+
+    for title in (
+        "Disclosure with respect to cyber incident", "Company hit by cyberattack", "Intimation of cyber-attack",
+        "Intimation of cyber security incident", "Hackers dupe company of Rs 2 crore",
+        "Bank hit by cyber attack; no leak of customer data", "Bank denies negligence after Rs 92 crore cyber fraud",
+        "Company reports ransomware attack, says no breach of client data",
+    ):
+        assert hit(title), title
+    for title in (
+        "YES Bank denies 32 crore cyber fraud report, says no government accounts affected",
+        "Clarification on False Data Breach Allegations",
+        "TCS Launches Threat Management Centers to Protect Customers from Cyber Attacks",
+        "Value at risk from a Data Breach, Finds Infosys-Interbrand Study",
+        "Cybersecurity business grows", "Credit security update", "Company wins annual hackathon",
+    ):
+        assert not hit(title), title
+
+
+def test_security_incidents_keep_the_naming_pdf_and_become_a_memo_warning_without_changing_the_score():
+    from datetime import datetime
+
+    from niveshak.data.providers.news import names_company
+    from niveshak.models import Instrument, NewsItem
+
+    title = _REG30.format("Sample Bank")
+    day = datetime(2026, 12, 19, 14, 0)
+    anns = [  # same title, same day: dedupe_announcements keeps only the first
+        NewsItem(title=title, url=_PDF + "SB_Newspaper.pdf", published=day, kind="announcement"),
+        NewsItem(title=title, url=_PDF + "SB_Cyber_breach_incident.pdf", published=day, kind="announcement"),
+    ]
+    assert len(macro.dedupe_announcements(anns)) == 1
+    inst = Instrument(symbol="SAMPLEBANK", industry="Financial Services")
+    args = (inst, None, None, {}, {}, anns, [])
+    now = datetime(2026, 12, 28, 12, 0)
+    off = macro.analyze(*args, now=now)
+    on = macro.analyze(*args, now=now, incident_lookback_days=30)
+    assert on.score == off.score and on.score_breakdown == off.score_breakdown
+    assert "security_incident_date" not in off.metrics and not off.red_flags
+    assert on.metrics["security_incident_date"] == "2026-12-19" and on.metrics["security_incident_count"] == 1
+    assert "cyber breach" in on.red_flags[0]
+    assert "security_incident_date" not in macro.analyze(*args, now=datetime(2027, 2, 1), incident_lookback_days=30).metrics
+    # Headlines mentioning the BSE are about other companies.
+    news = [NewsItem(title="Sample informs BSE of cyber incident", published=day)]
+    assert not macro.security_incidents([], news, symbol="BSE", now=now)
+
+    assert not names_company("Bank of India reports cyber fraud", "Bank of Maharashtra", "MAHABANK")
+    assert names_company("Bank of Maharashtra shares fall", "Bank of Maharashtra", "MAHABANK")
+    assert names_company("Divi\u2019s Laboratories rallies", "Divi's Laboratories Ltd.", "DIVISLAB")
+    assert names_company("Apar Industries wins order", "Apar Industries Ltd.", "APARINDS")

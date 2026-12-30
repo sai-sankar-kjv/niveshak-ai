@@ -157,6 +157,7 @@ def isolate_kernel_settings(settings: dict | None = None) -> dict[str, Any]:
         "valuation": copy.deepcopy(raw.get("valuation") or {}),
         # Phase 1 off-switch: lock latest_facts=False & explorer_lessons=False so Phase 1 stays invariant.
         "research": {**copy.deepcopy(raw.get("research") or {}), "latest_facts": False, "explorer_lessons": False},
+        "incidents": {"enabled": False},  # locked off: incident warnings must not reach the Phase 1 strategy
         "watch": copy.deepcopy(raw.get("watch") or {}),
         "learning": {"enabled": False},
         "reports_dir": str(scfg.get("reports_dir") or KERNEL_REPORTS_DIR),

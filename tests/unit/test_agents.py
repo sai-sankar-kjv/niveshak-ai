@@ -344,3 +344,34 @@ def test_bear_debate_verdict_lowers_buy_confidence_from_high(pipeline, fixtures,
     assert m_cap.rating == Rating.WATCHLIST and m_cap.position is None and m_cap.entry_zone is None
     assert m_cap.tax == [] and seen_ratings == ["WATCHLIST"]
     assert not any("do not act on this BUY" in w for w in m_cap.warnings)
+
+
+def test_pipeline_incident_warning_uses_only_this_company_and_is_off_for_kernel_and_explorer(
+    pipeline, tmp_path, monkeypatch
+):
+    from datetime import datetime
+
+    from niveshak.kernel.cycle import isolate_kernel_settings
+    from sandbox.explorer.cycle import _explorer_settings
+
+    gather = pipeline.ds.gather
+
+    def with_incident(inst, refresh=False):
+        data = gather(inst, refresh)
+        data["announcements"].data.append(
+            NewsItem(title="Intimation of cyber security incident", published=datetime.now(), kind="announcement")
+        )
+        data["news"].data.append(NewsItem(title="Other Bank hit by cyber attack", published=datetime.now()))
+        return data
+
+    monkeypatch.setattr(pipeline.ds, "gather", with_incident)
+    metrics = pipeline.run("TEST", llm=False)["memo"].facts["macro_news"].metrics
+    assert metrics["security_incident_count"] == 1 and metrics["headline_count"] == 2
+
+    kernel = graph.Pipeline(
+        service=pipeline.ds, checkpoint=False, settings=isolate_kernel_settings(pipeline.s),
+        persist_shared_state=False, reports_dir=tmp_path / "kernel",
+    )
+    locked = kernel.run("TEST", llm=False)["memo"].facts["macro_news"]
+    assert "security_incident_date" not in locked.metrics and locked.metrics["headline_count"] == 3
+    assert _explorer_settings(pipeline.s)["incidents"] == {"enabled": False}

@@ -21,6 +21,7 @@
     </div>
   </header>
 
+  {% set incident = incident_note(m) %}{% if incident %}<section class="card" style="border-color: var(--warn)"><b>⚠️ {{ incident }}</b></section>{% endif %}
   {% if m.human_review %}<section class="card" style="border-color: var(--warn)"><b>⚠️ Human review requested:</b> {{ m.human_review }}</section>{% endif %}
   {% if m.what_changed %}<section class="card"><h2>What changed since the last memo</h2><ul>{% for c in m.what_changed %}<li>{{ c }}</li>{% endfor %}</ul></section>{% endif %}
 

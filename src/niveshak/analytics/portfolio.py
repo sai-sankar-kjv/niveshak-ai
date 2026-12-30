@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from niveshak.analytics import tax
+from niveshak.analytics.macro import incident_flag
 from niveshak.models import InvestmentMemo, Rating
 
 
@@ -37,6 +38,7 @@ class AllocationRow(BaseModel):
     risk_flags: list[str] = Field(default_factory=list)
     human_review: bool = False
     reason: str = ""
+    security_incident: str = ""
 
 
 class SwapSuggestion(BaseModel):
@@ -718,6 +720,17 @@ def allocate(
                 sim_sector_used[chosen.buy_industry] = sim_sector_used.get(chosen.buy_industry, 0.0) + chosen.buy_amount
                 sim_free_cash = max(0.0, sim_free_cash + chosen.sell_proceeds_net - chosen.buy_amount - chosen_buy_cost)
                 sim_exemption_left = chosen_ex_after
+
+    for row in rows:
+        m = by_sym.get(row.symbol)
+        note = incident_flag(m) if m else ""
+        if note:
+            row.security_incident = note
+            row.reason = "; ".join(filter(None, [row.reason, f"⚠️ {note}"]))
+    for swap in swap_suggestions:
+        note = incident_flag(by_sym[swap.buy_symbol])
+        if note:
+            swap.note = "; ".join(filter(None, [swap.note, f"⚠️ {swap.buy_symbol}: {note}"]))
 
     return PortfolioPlan(
         as_of=today,

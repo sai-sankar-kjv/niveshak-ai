@@ -48,6 +48,9 @@ def _fmt_zone(z) -> str:
 
 
 def print_memo(m: InvestmentMemo, paths: dict | None = None) -> None:
+    from rich.markup import escape
+
+    from niveshak.analytics.macro import incident_note
     from niveshak.reports.render import review_badge, tranche_guidance
 
     needs_rev, badge_label, _ = review_badge(m)
@@ -55,6 +58,8 @@ def print_memo(m: InvestmentMemo, paths: dict | None = None) -> None:
     console.rule(f"[{style}]{m.symbol} · {badge_label} · {m.composite_score}/100[/]")
     px_str = f"Rs {m.price:,.2f}" if m.price is not None else "n/a"
     console.print(f"{m.name} · {m.industry} · price {px_str} · confidence {m.confidence}")
+    if incident_note(m):
+        console.print(f"[bold yellow]⚠️  {escape(incident_note(m))}[/]")
     if m.human_review:
         console.print(f"[bold yellow]⚠️  Human review requested:[/] {m.human_review}")
     t = Table(show_header=False, box=None, padding=(0, 2))
@@ -669,13 +674,20 @@ def allocate(
     console.print("[dim]Stop = weekly-close stop-loss (invalidation price); check Friday's close before exiting.[/]")
     review_rows = [
         r for r in plan.rows
-        if r.action in ("BUY", "ADD") and r.execute_today and (r.human_review or r.judge_side == "bear")
+        if r.action in ("BUY", "ADD") and r.execute_today
+        and (r.human_review or r.judge_side == "bear" or r.security_incident)
     ]
     if review_rows:
-        console.print("[bold yellow]Review before buying (Debate Judge caution / human review hold):[/]")
+        console.print("[bold yellow]Review before buying (Debate Judge caution / human review hold / incident):[/]")
         for r in review_rows:
-            tag = "⚠️ human review hold" if r.human_review else f"Bear stronger ({r.confidence})"
-            console.print(f"  [yellow]{r.symbol}[/] ({tag}) → {r.report_path or 'run niveshak analyze'}")
+            tags = []
+            if r.human_review:
+                tags.append("⚠️ human review hold")
+            elif r.judge_side == "bear":
+                tags.append(f"Bear stronger ({r.confidence})")
+            if r.security_incident:
+                tags.append(r.security_incident)
+            console.print(f"  [yellow]{r.symbol}[/] ({'; '.join(tags)}) → {r.report_path or 'run niveshak analyze'}")
     buy_reports = [
         r for r in plan.rows
         if r.action in ("BUY", "ADD") and r.execute_today and r.report_path and r not in review_rows
@@ -1246,7 +1258,10 @@ def watch(
         f"Alerts: {len(rep.alerts)} (deduped: {rep.suppressed_duplicates})"
     )
     if not rep.alerts:
-        console.print("[green]Quiet day — no alerts triggered. Zero notifications sent.[/]")
+        if rep.stale_symbols:
+            console.print(f"[yellow]No new alerts, but price data is incomplete for {', '.join(rep.stale_symbols)}.[/]")
+        else:
+            console.print("[green]Quiet day — no alerts triggered. Zero notifications sent.[/]")
         return
 
     sev_style = {"critical": "bold red", "warning": "yellow", "info": "cyan"}

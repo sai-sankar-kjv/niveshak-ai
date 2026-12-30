@@ -8,12 +8,13 @@ from __future__ import annotations
 import re
 import textwrap
 from datetime import datetime, timedelta
+from urllib.parse import unquote, urlparse
 
 import numpy as np
 import pandas as pd
 
 from niveshak.analytics.technicals import num, pct_return
-from niveshak.models import Facts, Instrument, NewsItem
+from niveshak.models import Facts, Instrument, InvestmentMemo, NewsItem
 
 # +1 = benefits, -1 = hurt. rates: from rate *hikes*; inr_weak: from rupee depreciation; crude_up: from oil rally.
 SECTOR_SENSITIVITY: dict[str, dict[str, int]] = {
@@ -106,6 +107,121 @@ def classify_event(title: str) -> tuple[int, bool]:
     return 0, False
 
 
+# ---- cyber / security incidents (review warnings only: never scored, never a veto) ----
+_INCIDENT = (
+    r"(?:cyber[\s-]?(?:security[\s-]?)?(?:attack|breach|incident|fraud|compromise|intrusion)s?"
+    r"|ransomware|malware|data[\s-](?:breach(?:es)?|leaks?|compromise)"
+    r"|hack(?:ed|ers)|unauthori[sz]ed\s+(?:access|transactions?|transfers?)"
+    r"|(?:it|information)\s+security\s+incidents?)"
+)
+_INCIDENT_RE = re.compile(rf"\b{_INCIDENT}\b", re.IGNORECASE)
+# Only a denial of the incident itself; "denies negligence after a cyber fraud" is still an incident.
+_DENIAL_RE = re.compile(
+    r"\b(?:den(?:y|ies|ied|ying)|refut(?:e|es|ed|ing))\b"
+    rf"(?:(?!\b(?:after|over|following|amid)\b)[^.;:]){{0,60}}?\b{_INCIDENT}\b"
+    r"|\bbaseless\b|\bfalse\b[^.;:]{0,60}?\ballegations?\b"
+    rf"|\bno\s+such\s+(?:breach|incident|{_INCIDENT})\b",
+    re.IGNORECASE,
+)
+_VENDOR_PR_RE = re.compile(
+    r"\b(?:launch(?:es|ed|ing)?|unveil(?:s|ed)?|introduc(?:es|ed|ing)|partner(?:s|ed|ship)?|collaborat(?:es|ed|ion)"
+    r"|teams?\s+up|award(?:s|ed)?|recogni[sz]ed|command\s+cent(?:er|re)|donat(?:es|ed|ion)|foundation\s+commits"
+    r"|(?:study|survey)\s+finds|finds\b.{0,60}?\b(?:study|survey))\b",
+    re.IGNORECASE,
+)
+_VICTIM_RE = re.compile(r"\b(?:hit|hits|suffer(?:s|ed)?|victim|affected|ransom\s+demand)\b", re.IGNORECASE)
+_VERIFICATION_TAIL_RE = re.compile(r"the response from the company is (?:awaited|attached).*$", re.IGNORECASE)
+EXCHANGE_TICKERS = {"BSE", "NSE"}  # headlines like "informs BSE of cyber incident" are about another company
+
+
+def _pdf_name_words(url: str | None) -> str:
+    name = unquote(urlparse(url or "").path.rsplit("/", 1)[-1])
+    if not name.lower().endswith(".pdf"):
+        return ""
+    name = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name[:-4])
+    return re.sub(r"[_.\-\s]+", " ", name).strip()
+
+
+def _incident_text(item: NewsItem) -> str:
+    return f"{item.title}. {_pdf_name_words(item.url)}"
+
+
+def is_security_incident(item: NewsItem) -> bool:
+    """True when a filing or headline reports a cyber/data incident (title or attached PDF file name)."""
+    text = _incident_text(item)
+    if not _INCIDENT_RE.search(text) or _DENIAL_RE.search(text):
+        return False
+    return not (_VENDOR_PR_RE.search(text) and not _VICTIM_RE.search(text))
+
+
+def incident_label(item: NewsItem) -> str:
+    """Readable description; generic filing titles fall back to the term found in the attachment name."""
+    if _INCIDENT_RE.search(item.title):
+        return " ".join(item.title.split())
+    hit = _INCIDENT_RE.search(_incident_text(item))
+    return f"Exchange filing mentioning '{hit.group(0).lower()}'" if hit else " ".join(item.title.split())
+
+
+def incident_lookback(settings: dict) -> int | None:
+    """Days of filings/headlines to check for incidents; None when the warnings are off or not configured."""
+    cfg = settings.get("incidents") or {}
+    return int(cfg.get("lookback_days", 30)) if cfg.get("enabled", False) else None
+
+
+def incident_flag(memo: InvestmentMemo) -> str:
+    """Short "cyber incident reported <date>" tag from the memo facts, for buy lists ('' when none)."""
+    facts = memo.facts.get("macro_news")
+    day = facts.metrics.get("security_incident_date") if facts else None
+    return f"cyber incident reported {day}" if day else ""
+
+
+def incident_note(memo: InvestmentMemo) -> str:
+    """One-line notice with the incident summary, for reports ('' when none)."""
+    if not incident_flag(memo):
+        return ""
+    summary = str(memo.facts["macro_news"].metrics.get("security_incident_summary") or "see exchange filings")
+    return f"Cyber incident reported {memo.facts['macro_news'].metrics['security_incident_date']}: {summary.rstrip('. ')}"
+
+
+def named_incident(found: list[NewsItem]) -> NewsItem:
+    """Prefer an item whose title names the incident over a generic "Regulation 30" filing title."""
+    return next((i for i in found if _INCIDENT_RE.search(i.title)), found[0])
+
+
+def security_incidents(
+    announcements: list[NewsItem] | None,
+    news: list[NewsItem] | None,
+    *,
+    symbol: str,
+    now: datetime,
+    lookback_days: int = 30,
+) -> list[NewsItem]:
+    """Dated incident filings and headlines inside the lookback, oldest first, filings ahead of same-day news.
+
+    Run on raw announcements: ``dedupe_announcements`` ignores URLs and can drop the one PDF that names the incident.
+    """
+    first_day = now.date() - timedelta(days=lookback_days)
+    items = list(announcements or [])
+    if symbol.upper() not in EXCHANGE_TICKERS:
+        items += list(news or [])
+    seen: set[tuple] = set()
+    out: list[NewsItem] = []
+    for item in items:
+        if not item.published or not first_day <= item.published.date() <= now.date():
+            continue
+        if not is_security_incident(item):
+            continue
+        if "news verification" in item.title.lower():
+            ident = _VERIFICATION_TAIL_RE.sub("", item.title)
+        else:
+            ident = _pdf_name_words(item.url) or item.title
+        key = (item.published.date(), ident.lower())
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return sorted(out, key=lambda i: (i.published.date(), i.kind != "announcement"))
+
+
 def _regime(bench: pd.DataFrame | None) -> tuple[str, float]:
     if bench is None or len(bench) < 220:
         return "unknown", 7.5
@@ -134,6 +250,7 @@ def analyze(
     fii_dii: dict | None = None,
     large_deals: list[dict] | None = None,
     corp_actions: list[dict] | None = None,
+    incident_lookback_days: int | None = None,  # None = incident warnings off (kernel, Explorer, backtests)
 ) -> Facts:
     now = now or datetime.now()
     gaps: list[str] = []
@@ -250,5 +367,16 @@ def analyze(
         for e in events[:6]
     ]
     red = [f"adverse event: {a}" for a in adverse]
+    if incident_lookback_days is not None:
+        found = security_incidents(
+            announcements, news, symbol=inst.symbol, now=now, lookback_days=incident_lookback_days
+        )
+        if found:
+            first = found[0]
+            named = named_incident(found)
+            m["security_incident_date"] = first.published.date().isoformat()
+            m["security_incident_summary"] = textwrap.shorten(incident_label(named), width=140, placeholder="…")
+            m["security_incident_count"] = len(found)
+            red.insert(0, f"cyber incident reported {m['security_incident_date']}: {m['security_incident_summary']}")
     return Facts(dimension="macro_news", score=round(sum(b.values()), 1), score_breakdown=b, metrics=m,
                  signals=sig, red_flags=red, data_gaps=gaps)

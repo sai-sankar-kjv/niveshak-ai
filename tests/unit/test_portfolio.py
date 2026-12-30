@@ -285,6 +285,13 @@ def test_allocator_swap_suggestions_when_fully_deployed_and_sector_capped():
     assert "LTCG" in sw_by_buy["HC_STAR"].note  # HC_HELD bought 2026-01-15 -> within 60d of LTCG!
     assert "SMALL_UP" not in sw_by_buy  # blocked by 15 pp anti-churn guardrail
 
+    # A recent cyber incident on a swap target is noted, without changing what or how much is suggested.
+    memos[4].facts["macro_news"].metrics["security_incident_date"] = "2026-12-19"
+    flagged = allocate(memos, 100_000, cfg, S["tax"], pf, today=date(2026, 12, 24))
+    fsw = {s.buy_symbol: s for s in flagged.swap_suggestions}["SUPER_NEW"]
+    assert "SUPER_NEW: cyber incident reported 2026-12-19" in fsw.note
+    assert fsw.buy_qty == sw_by_buy["SUPER_NEW"].buy_qty
+
     # Anti-churn guards: (a) 98.5th-pct leader MUST NOT swap for 99.5th-pct pick even if raw mom gap > 15 pp;
     # (b) 1-day-old holding (< swap_min_hold_days) MUST NOT trigger an optional swap.
     pf_tight = {
@@ -365,6 +372,37 @@ def test_allocator_swap_fixes_no_add_sell_no_trim_double_count_and_cumulative_ca
     assert trim_sw is not None and trim_sw.sell_qty == 250
     # Cumulative sector cap: IT_NEW1 consumes the 25% IT cap, so IT_NEW2 MUST NOT also be swapped into IT!
     assert [sw.buy_symbol for sw in swaps if sw.buy_industry == "IT"] == ["IT_NEW1"]
+
+
+def test_cyber_incident_is_flagged_in_reports_and_buy_lists_without_changing_rating_or_size():
+    from niveshak.reports import render
+    from niveshak.watch.notify import format_scan_digest
+
+    memo = _memo("INC", "Healthcare")
+    memo.facts["fundamental"] = Facts(dimension="fundamental", score=75, metrics={})
+    clean_row = allocate([memo], 100_000, S["portfolio"], S["tax"]).rows[0]
+    assert not render.review_badge(memo)[0] and not render.tranche_guidance(memo)
+
+    memo.facts["macro_news"].metrics.update(
+        security_incident_date="2026-12-19", security_incident_summary="Company hit by cyber attack."
+    )
+    row = allocate([memo], 100_000, S["portfolio"], S["tax"]).rows[0]
+    assert (row.target_qty, row.rank_score) == (clean_row.target_qty, clean_row.rank_score)
+    assert row.security_incident == "cyber incident reported 2026-12-19" and row.security_incident in row.reason
+    assert render.review_badge(memo)[1] == "BUY · REVIEW"
+    assert "recent cyber incident" in render.tranche_guidance(memo)
+    note = "Cyber incident reported 2026-12-19: Company hit by cyber attack"
+    for detail in ("short", "long"):
+        assert note in render.to_markdown(memo, detail=detail), detail
+        assert note in render.to_html(memo, detail=detail), detail
+    held = memo.model_copy(update={"rating": Rating.WATCHLIST})
+    assert note in render.action_guidance(held)["existing_holder"]["detail"]
+
+    digest = format_scan_digest("nifty500", [(memo, "BUY")])
+    assert "cyber incident reported 2026-12-19" in digest
+    digest = format_scan_digest("nifty500", [(memo, "BUY")], portfolio={"capital": 100_000, "holdings": []},
+                                portfolio_cfg=S["portfolio"], tax_cfg=S["tax"])
+    assert "Option 1" in digest and "cyber incident reported 2026-12-19" in digest
 
 
 

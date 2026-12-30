@@ -16,6 +16,7 @@ from typing import Literal
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from niveshak.analytics.macro import incident_note
 from niveshak.config import get_settings
 from niveshak.models import InvestmentMemo, Rating
 
@@ -100,7 +101,8 @@ def review_badge(memo: InvestmentMemo) -> tuple[bool, str, str]:
     jside = judge.get("stronger_side") if isinstance(judge, dict) else None
     tm = memo.facts["technical"].metrics if "technical" in memo.facts else {}
     rsi_w = tm.get("rsi_weekly")
-    if memo.human_review or jside == "bear" or (rsi_w is not None and float(rsi_w) >= 75.0):
+    if (memo.human_review or jside == "bear" or (rsi_w is not None and float(rsi_w) >= 75.0)
+            or incident_note(memo)):
         return True, f"{base_label} · REVIEW", "#b7791f"
     return False, base_label, base_color
 
@@ -121,6 +123,8 @@ def tranche_guidance(memo: InvestmentMemo) -> str:
         reasons.append("Debate Judge found bear stronger")
     if overbought:
         reasons.append(f"overbought weekly RSI {float(rsi_w):.1f}")
+    if incident_note(memo):
+        reasons.append("recent cyber incident")
     if not reasons:
         return ""
     why = ", ".join(reasons)
@@ -218,6 +222,15 @@ def peer_pe_context(memo: InvestmentMemo) -> dict | None:
 
 def action_guidance(memo: InvestmentMemo) -> dict[str, dict[str, str]]:
     """Plain-English Buy / Hold / Sell recommendation split for new buyers vs. existing holders."""
+    guide = _rating_guidance(memo)
+    note = incident_note(memo)
+    if note:
+        for side in guide.values():
+            side["detail"] = f"{side['detail']} ⚠️ {note}."
+    return guide
+
+
+def _rating_guidance(memo: InvestmentMemo) -> dict[str, dict[str, str]]:
     needs_rev, _, _ = review_badge(memo)
     stop_txt = f"₹{inr(memo.invalidation_price)}" if memo.invalidation_price else "the stop-loss"
     entry_txt = (
@@ -242,6 +255,8 @@ def action_guidance(memo: InvestmentMemo) -> dict[str, dict[str, str]]:
         cautions.append("the fundamental debate leans bearish")
     if rsi_w is not None and float(rsi_w) >= 75.0:
         cautions.append(f"weekly RSI is overbought ({float(rsi_w):.0f})")
+    if incident_note(memo):
+        cautions.append("a cyber incident was recently reported")
     failed_caps = [g.name for g in memo.gates if not g.passed and g.effect in ("veto", "cap_watchlist")]
     asm_note = asm_risk_headsup(memo)
     asm_suffix = f" {asm_note}" if asm_note else ""
@@ -432,6 +447,7 @@ def _env() -> Environment:
     env.globals["KEY_METRICS"] = KEY_METRICS
     env.globals["RATING_COLOR"] = RATING_COLOR
     env.globals["review_badge"] = review_badge
+    env.globals["incident_note"] = incident_note
     env.globals["tranche_guidance"] = tranche_guidance
     env.globals["asm_risk_headsup"] = asm_risk_headsup
     env.globals["action_guidance"] = action_guidance
