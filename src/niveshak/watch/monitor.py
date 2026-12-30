@@ -871,7 +871,8 @@ def run_watch(
                 fh.write(md_body + "\n\n---\n\n")
             delivery = dispatch_notifications(report, wcfg)
             report.delivery = {k: [ok, msg] for k, (ok, msg) in delivery.items()}
-            notified_any = any(ok for ok, _ in delivery.values())
+            # A queued retry ("outbox") is not a delivery yet.
+            notified_any = any(ok for ch, (ok, _) in delivery.items() if ch != "outbox")
             wstore.record_alerts(today, new_alerts, notified=notified_any)
         else:
             from niveshak.watch.notify import flush_failed_alerts

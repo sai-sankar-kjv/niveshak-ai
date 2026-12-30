@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-"""macOS launchd LaunchAgent managers for daily `niveshak watch` and weekly/monthly `niveshak scan`."""
+"""macOS launchd LaunchAgent managers for `niveshak watch`, `niveshak scan` and `niveshak flush-alerts`."""
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 SCAN_LABEL = "com.niveshak.scan"
 SCAN_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{SCAN_LABEL}.plist"
+
+FLUSH_LABEL = "com.niveshak.alerts.flush"
+FLUSH_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{FLUSH_LABEL}.plist"
+FLUSH_INTERVAL_MINUTES = 15
 
 KERNEL_DECIDE_LABEL = "com.niveshak.kernel.decide"
 KERNEL_DECIDE_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{KERNEL_DECIDE_LABEL}.plist"
@@ -147,6 +151,29 @@ def build_scan_plist(
     }
 
 
+def build_flush_plist(
+    *,
+    repo_root: Path | None = None,
+    uv_bin: str | None = None,
+    webex_bin: str | None = None,
+    ssl_cert_file: str | None = None,
+) -> dict:
+    """Build the LaunchAgent plist that retries undelivered Telegram alerts every few minutes, every day."""
+    root = (repo_root or ROOT).resolve()
+    uv, env_vars = _build_env(root, uv_bin=uv_bin, webex_bin=webex_bin, ssl_cert_file=ssl_cert_file)
+    log_file = str(root / "data" / "alerts_flush.log")
+    return {
+        "Label": FLUSH_LABEL,
+        "ProgramArguments": [uv, "run", "niveshak", "flush-alerts"],
+        "WorkingDirectory": str(root),
+        "EnvironmentVariables": env_vars,
+        "StartInterval": FLUSH_INTERVAL_MINUTES * 60,
+        "StandardOutPath": log_file,
+        "StandardErrorPath": log_file,
+        "RunAtLoad": True,
+    }
+
+
 def render_plist_bytes(plist_dict: dict) -> bytes:
     return plistlib.dumps(plist_dict, fmt=plistlib.FMT_XML, sort_keys=True)
 
@@ -207,6 +234,12 @@ def install_scan_schedule(
     return _load_plist(SCAN_LABEL, target, data, desc)
 
 
+def install_flush_schedule(*, plist_path: Path | None = None) -> tuple[Path, bool, str]:
+    """Write the queued-alert retry LaunchAgent plist and load it via `launchctl`."""
+    target = plist_path or FLUSH_PLIST_PATH
+    return _load_plist(FLUSH_LABEL, target, build_flush_plist(), f"every {FLUSH_INTERVAL_MINUTES} minutes")
+
+
 def _uninstall_one(label: str, target: Path) -> tuple[bool, str]:
     launchctl = shutil.which("launchctl")
     if launchctl:
@@ -223,6 +256,10 @@ def uninstall_schedule(plist_path: Path | None = None) -> tuple[bool, str]:
 
 def uninstall_scan_schedule(plist_path: Path | None = None) -> tuple[bool, str]:
     return _uninstall_one(SCAN_LABEL, plist_path or SCAN_PLIST_PATH)
+
+
+def uninstall_flush_schedule(plist_path: Path | None = None) -> tuple[bool, str]:
+    return _uninstall_one(FLUSH_LABEL, plist_path or FLUSH_PLIST_PATH)
 
 
 def _status_one(label: str, target: Path, log_name: str) -> dict:
@@ -249,6 +286,8 @@ def _status_one(label: str, target: Path, log_name: str) -> dict:
                 elif "Weekday" in intervals:
                     wn = _WEEKDAY_NAMES.get(int(intervals["Weekday"]), str(intervals["Weekday"]))
                     info["schedule"] = f"Weekly {wn} {h:02d}:{m:02d} local time"
+            elif d.get("StartInterval"):
+                info["schedule"] = f"Every {int(d['StartInterval']) // 60} minutes"
         except Exception:  # noqa: BLE001
             pass
     launchctl = shutil.which("launchctl")
@@ -268,6 +307,10 @@ def schedule_status(plist_path: Path | None = None) -> dict:
 
 def scan_schedule_status(plist_path: Path | None = None) -> dict:
     return _status_one(SCAN_LABEL, plist_path or SCAN_PLIST_PATH, "scan.log")
+
+
+def flush_schedule_status(plist_path: Path | None = None) -> dict:
+    return _status_one(FLUSH_LABEL, plist_path or FLUSH_PLIST_PATH, "alerts_flush.log")
 
 
 def build_kernel_decide_plist(

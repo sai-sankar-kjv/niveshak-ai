@@ -441,9 +441,11 @@ def scan(
                     day_dir.mkdir(parents=True, exist_ok=True)
                     digest_p = day_dir / "scan_digest.md"
                     digest_p.write_text(digest + "\n", encoding="utf-8")
-                    delivery = dispatch_markdown(f"Niveshak Scan ({universe})", digest, wcfg)
+                    delivery = dispatch_markdown(f"Niveshak Scan ({universe})", digest, wcfg, spool_on_failure=True)
                     for ch, (ok, msg) in delivery.items():
                         tag = "[green]sent[/]" if ok else "[yellow]not sent[/]"
+                        if ch == "outbox":
+                            tag = "[yellow]queued for Telegram retry[/]"
                         console.print(f"  notify:{ch:9s} {tag} ({msg})")
                     console.print(f"[dim]Scan digest saved: {digest_p}[/]")
                 else:
@@ -1264,6 +1266,8 @@ def watch(
     elif rep.delivery:
         for ch, (ok, msg) in rep.delivery.items():
             tag = "[green]sent[/]" if ok else "[yellow]not sent[/]"
+            if ch == "outbox":
+                tag = "[yellow]queued for Telegram retry[/]"
             console.print(f"  notify:{ch:9s} {tag} ({msg})")
     if rep.report_path:
         console.print(f"[dim]Archived: {rep.report_path}[/]")
@@ -1284,9 +1288,14 @@ def schedule_install(
     scan_hour: int = typer.Option(None, "--scan-hour", help="Opportunity scan local hour (default: 19)"),
     scan_minute: int = typer.Option(None, "--scan-minute", help="Opportunity scan local minute (default: 0)"),
 ):
-    """Install and activate macOS launchd jobs: daily `niveshak watch` + weekly/monthly `niveshak scan --notify`."""
+    """Install and activate macOS launchd jobs: daily watch, weekly/monthly scan and the queued-alert retry."""
     from niveshak.config import get_settings
-    from niveshak.watch.schedule import install_scan_schedule, install_schedule, uninstall_scan_schedule
+    from niveshak.watch.schedule import (
+        install_flush_schedule,
+        install_scan_schedule,
+        install_schedule,
+        uninstall_scan_schedule,
+    )
 
     wcfg = get_settings().get("watch") or {}
     h = int(wcfg.get("schedule_hour", 18)) if hour is None else hour
@@ -1296,6 +1305,10 @@ def schedule_install(
     plist, ok, msg = install_schedule(portfolio, hour=h, minute=m, no_llm=no_llm)
     console.print(f"[bold]Watchdog plist:[/] {plist}")
     console.print(f"[green]Installed:[/] {msg}" if ok else f"[yellow]Notice:[/] {msg}")
+
+    fplist, fok, fmsg = install_flush_schedule()
+    console.print(f"[bold]Alert retry plist:[/] {fplist}")
+    console.print(f"[green]Installed:[/] {fmsg}" if fok else f"[yellow]Notice:[/] {fmsg}")
 
     cad = (scan_cadence or str(wcfg.get("scan_schedule", "weekly"))).lower().strip()
     if cad in ("weekly", "monthly"):
@@ -1316,10 +1329,10 @@ def schedule_install(
 
 @schedule_app.command("status")
 def schedule_status_cmd():
-    """Show macOS launchd state for both daily watchdog (`com.niveshak.watch`) and opportunity scanner (`com.niveshak.scan`)."""
+    """Show macOS launchd state for the watchdog, opportunity scanner and queued-alert retry jobs."""
     from niveshak.data.service import get_service
     from niveshak.watch.monitor import WatchStore
-    from niveshak.watch.schedule import scan_schedule_status, schedule_status
+    from niveshak.watch.schedule import flush_schedule_status, scan_schedule_status, schedule_status
 
     st = schedule_status()
     sst = scan_schedule_status()
@@ -1343,13 +1356,23 @@ def schedule_status_cmd():
         for ln in sst["log_tail"]:
             console.print(f"  [dim]{ln}[/]")
 
+    fst = flush_schedule_status()
+    console.rule(f"[bold]Queued-Alert Retry ({fst['label']})[/]")
+    console.print(f"Plist:     {fst['plist_path']} ({'installed' if fst['installed'] else 'not installed'})")
+    console.print(f"Launchd:   {'[green]loaded[/]' if fst['loaded'] else '[yellow]not loaded[/]'}")
+    console.print(f"Schedule:  {fst['schedule'] or '–'}")
+    if fst["log_tail"]:
+        console.print(f"[bold]Recent log ({fst['log_path']}):[/]")
+        for ln in fst["log_tail"]:
+            console.print(f"  [dim]{ln}[/]")
+
 
 @schedule_app.command("uninstall")
 def schedule_uninstall(
-    job: str = typer.Option("all", "--job", help="Which job(s) to remove: all | watch | scan"),
+    job: str = typer.Option("all", "--job", help="Which job(s) to remove: all | watch | scan | flush"),
 ):
     """Unload and remove scheduled macOS launchd job(s)."""
-    from niveshak.watch.schedule import uninstall_scan_schedule, uninstall_schedule
+    from niveshak.watch.schedule import uninstall_flush_schedule, uninstall_scan_schedule, uninstall_schedule
 
     j = job.lower().strip()
     if j in ("all", "watch"):
@@ -1358,6 +1381,23 @@ def schedule_uninstall(
     if j in ("all", "scan"):
         _, smsg = uninstall_scan_schedule()
         console.print(f"[yellow]Opportunity scanner removed:[/] {smsg}")
+    if j in ("all", "flush"):
+        _, fmsg = uninstall_flush_schedule()
+        console.print(f"[yellow]Queued-alert retry removed:[/] {fmsg}")
+
+
+@app.command("flush-alerts")
+def flush_alerts():
+    """Send failure alerts that could not be delivered earlier. Prints nothing when none are queued."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from niveshak.watch.notify import flush_failed_alerts
+
+    res = flush_failed_alerts()
+    if any(res.values()):
+        now_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M IST")
+        console.print(f"{now_ist} queued alerts: {res}", highlight=False)
 
 
 @app.command()

@@ -58,6 +58,44 @@ def test_niveshak_scan_cli_imports_kernel_cycle_cleanly(monkeypatch):
     assert "DEMO" in res.output
 
 
+def test_scan_digest_is_queued_when_telegram_is_offline(tmp_path: Path, monkeypatch):
+    import copy
+
+    from niveshak import config
+    from niveshak.data import service as svc_mod
+    from niveshak.kernel import cycle as kcycle
+
+    class _DummyDS:
+        def index_members(self, uni):
+            return ["DEMO"]
+
+    memo = InvestmentMemo(
+        symbol="DEMO", name="Demo Ltd", industry="IT", as_of=date(2026, 12, 29), price=100.0,
+        rating=Rating.WATCHLIST, composite_score=55.0,
+        score_components={"fundamental": 55.0, "technical": 55.0, "macro_news": 55.0},
+        confidence="medium", thesis=["t"], bull_case=["b"], bear_case=["r"],
+        entry_zone=None, target_zone=None, invalidation_price=90.0, invalidation_rule="stop",
+        reward_risk=None, horizon_months=(6, 12), position=None, gates=[],
+    )
+    settings = copy.deepcopy(config.get_settings())
+    settings["reports_dir"] = str(tmp_path / "reports")
+    settings["watch"]["channels"] = {"telegram": True, "webex": False, "macos": False}
+    monkeypatch.setattr(config, "get_settings", lambda: settings)
+    monkeypatch.setattr(svc_mod, "get_service", lambda: _DummyDS())
+    monkeypatch.setattr(kcycle, "run_universe_scan", lambda syms, **kw: ([(memo, "BUY")], []))
+    monkeypatch.setattr(notify_mod, "_send_telegram", lambda m: (False, "ConnectError: no DNS"))
+    outbox = tmp_path / "failed.jsonl"
+    monkeypatch.setenv("NIVESHAK_FAILED_ALERTS_PATH", str(outbox))
+    pf = tmp_path / "portfolio.yaml"
+    pf.write_text("holdings:\n  - {symbol: DEMO, qty: 1, avg_cost: 90, buy_date: 2026-02-10}\n")
+
+    res = CliRunner().invoke(cli_app, ["scan", "nifty50", "--no-prefilter", "--notify", "--portfolio", str(pf)])
+
+    assert res.exit_code == 0, res.output
+    assert "queued for Telegram retry" in res.output
+    assert "Your Holdings Dropped Out of BUY" in outbox.read_text(encoding="utf-8")
+
+
 def test_outbox_drops_permanent_4xx_spools_digest_and_isolates_outbox_path(tmp_path: Path, monkeypatch):
     custom_outbox = tmp_path / "custom_failed.jsonl"
     global_outbox = tmp_path / "global_failed.jsonl"

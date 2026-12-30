@@ -416,7 +416,7 @@ def flush_failed_alerts(*, outbox_path: Path | None = None, max_items: int = 20)
             orig_ts = item.get("created_at") or "unknown time"
             orig_why = item.get("last_reason") or "offline"
             replay_msg = (
-                f"📬 Delayed Failure Alert (queued at {orig_ts}; initial send failed: {orig_why})\n\n"
+                f"📬 Delayed message (queued at {orig_ts}; initial send failed: {orig_why})\n\n"
                 f"{item['message']}"
             )
             ok, why = _send_telegram(replay_msg)
@@ -492,7 +492,9 @@ def dispatch_notifications(report: WatchReport, watch_cfg: dict) -> dict[str, tu
     """Send WatchReport across all enabled channels independently."""
     msg = format_report_markdown(report)
     top = report.alerts[0].title if report.alerts else "Portfolio alert"
-    return dispatch_markdown(f"Niveshak Watch ({len(report.alerts)} alert(s))", msg, watch_cfg) if msg else {
+    return dispatch_markdown(
+        f"Niveshak Watch ({len(report.alerts)} alert(s))", msg, watch_cfg, spool_on_failure=True
+    ) if msg else {
         "macos": (False, top)
     }
 

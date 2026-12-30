@@ -1289,7 +1289,7 @@ def test_kernel_cli_logs_broker_error_and_quiet_execute_flushes_spooled_alerts(t
     assert r_1400["ok"] is True
     assert r_1400["flushed_alerts"] == 1
     assert not outbox.exists()
-    assert len(tg_sent) == 1 and "Delayed Failure Alert" in tg_sent[0] and "ConnectError" in tg_sent[0]
+    assert len(tg_sent) == 1 and "Delayed message" in tg_sent[0] and "ConnectError" in tg_sent[0]
 
 
 def test_sentinel_receives_held_memos_trails_stops_upward_enforces_avoid_and_respects_dry_run_and_stale(tmp_path: Path):

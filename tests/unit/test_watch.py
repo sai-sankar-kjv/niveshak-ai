@@ -6,7 +6,9 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
+from typer.testing import CliRunner
 
+from niveshak.cli import app
 from niveshak.config import get_settings
 from niveshak.data.cache import Store
 from niveshak.data.providers.yahoo import MACRO_PROXIES, NIFTY500
@@ -136,6 +138,25 @@ def test_watch_critical_triggers_dedup_and_holiday_guard(tmp_path, monkeypatch):
                                 reports_root=rep_dir)
     assert rep_hol.is_holiday is True
     assert "price_shock" not in {a.category for a in rep_hol.alerts}
+
+
+def test_watch_alert_is_queued_and_not_marked_notified_when_telegram_is_offline(tmp_path, monkeypatch):
+    wed = date(2026, 12, 23)
+    store = Store(f"sqlite:///{tmp_path / 'offline.db'}")
+    ds = _FakeDS(store, prices={"DROP": _price_df([110.0] * 219 + [100.0], wed)}, bench=_bull_bench(wed))
+    pf = {"capital": 100_000, "holdings": [{"symbol": "DROP", "qty": 10, "avg_cost": 100.0, "buy_date": wed}]}
+    base = get_settings()
+    settings = {**base, "watch": {**base["watch"], "channels": {"telegram": True, "webex": False, "macos": False},
+                                  "learning_cadence": "off"}}
+    monkeypatch.setattr(notify, "_send_telegram", lambda msg: (False, "ConnectError: no DNS"))
+    outbox = tmp_path / "queued.jsonl"
+    monkeypatch.setenv("NIVESHAK_FAILED_ALERTS_PATH", str(outbox))
+
+    monitor.run_watch(ds, pf, settings, today=wed, use_llm=False, reports_root=tmp_path / "reports")
+
+    assert "DROP" in outbox.read_text(encoding="utf-8")
+    recorded = monitor.WatchStore(store).recent_alerts()
+    assert recorded and not any(a["notified"] for a in recorded)
 
 
 def test_watch_midweek_stop_near_vs_severe_and_regime_vix_shifts(tmp_path):
@@ -346,6 +367,29 @@ def test_launchd_plist_generation(tmp_path):
     assert all(x["Hour"] == 18 and x["Minute"] == 30 for x in parsed["StartCalendarInterval"])
     assert "/Users/test/.nvm/versions/node/v24/bin" in parsed["EnvironmentVariables"]["PATH"]
     assert parsed["EnvironmentVariables"]["SSL_CERT_FILE"] == str(ca)
+
+
+def test_flush_alerts_job_runs_on_interval_and_delivers_queue_silently_when_empty(tmp_path, monkeypatch):
+    target = tmp_path / "flush.plist"
+    target.write_bytes(schedule.render_plist_bytes(schedule.build_flush_plist(repo_root=tmp_path)))
+    parsed = plistlib.loads(target.read_bytes())
+    assert parsed["ProgramArguments"][1:] == ["run", "niveshak", "flush-alerts"]
+    assert parsed["RunAtLoad"] is True and "StartCalendarInterval" not in parsed
+    monkeypatch.setattr(schedule.shutil, "which", lambda _name: None)
+    assert schedule.flush_schedule_status(target)["schedule"] == "Every 15 minutes"
+
+    outbox = tmp_path / "failed_alerts.jsonl"
+    monkeypatch.setenv("NIVESHAK_FAILED_ALERTS_PATH", str(outbox))
+    sent: list[str] = []
+    monkeypatch.setattr(notify, "load_dotenv", lambda: None)
+    monkeypatch.setattr(notify, "_send_telegram", lambda msg: (sent.append(msg), (True, "sent"))[1])
+    runner = CliRunner()
+    assert runner.invoke(app, ["flush-alerts"]).output == ""
+
+    outbox.write_text('{"message": "kernel execute failed", "created_at": "2026-12-30 09:30 IST"}\n')
+    result = runner.invoke(app, ["flush-alerts"])
+    assert result.exit_code == 0 and "'sent': 1" in result.output
+    assert "kernel execute failed" in sent[0] and not outbox.exists()
 
 
 def test_watch_daily_news_triage_batches_llm_escalates_critical_and_falls_back(tmp_path, monkeypatch):
@@ -754,7 +798,7 @@ def test_offline_failure_alert_spools_redacted_mac_fallback_and_flushes_when_onl
     st_on = notify.flush_failed_alerts()
     assert st_on == {"sent": 1, "remaining": 0}
     assert not outbox.exists()
-    assert len(tg_sent) == 1 and "Delayed Failure Alert" in tg_sent[0] and "DNS failed" in tg_sent[0]
+    assert len(tg_sent) == 1 and "Delayed message" in tg_sent[0] and "DNS failed" in tg_sent[0]
 
 
 
