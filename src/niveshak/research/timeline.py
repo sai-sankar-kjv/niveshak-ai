@@ -447,12 +447,15 @@ def stale_status_contradictions(claims: list[str], matters: list[TimelineMatter]
     for claim in claims:
         if not claim:
             continue
+        claim_l = claim.lower()
         for m in parsed:
+            if "#prior" in m.topic_key:
+                continue  # earlier >120d wave must never invalidate claims about a newer wave
             outdated_pat = _OUTDATED_CUES.get(m.current_status)
             if outdated_pat is None:
                 continue
-            # Check if claim references this matter's topic
-            base_topic = m.topic_key.split(":", 1)[0]
+            # Check if claim references this matter's topic (and for product_launch:<cue>, the same product!)
+            base_topic, _, cue = m.topic_key.partition(":")
             topic_match = False
             for tkey, _lbl, pat in _TOPIC_RULES:
                 if tkey == base_topic and pat.search(claim):
@@ -460,6 +463,12 @@ def stale_status_contradictions(claims: list[str], matters: list[TimelineMatter]
                     break
             if not topic_match:
                 continue
+            if base_topic == "product_launch" and cue:
+                cue_toks = [t for t in cue.split("_") if len(t) >= 2]
+                if cue == "native_ac":
+                    cue_toks += ["air conditioner", "air conditioners", "ac "]
+                if cue_toks and not any(tok in claim_l for tok in cue_toks):
+                    continue
             cur_pat = _CURRENT_CUES.get(m.current_status)
             if outdated_pat.search(claim) and not (cur_pat and cur_pat.search(claim)):
                 issues.append(
@@ -518,7 +527,11 @@ def check_data_freshness(
     Accepts either `DataEnvelope` values or serialized `Pipeline.run()["freshness"]` dicts.
     """
     today = today or date.today()
-    now_utc = datetime.now(UTC)
+    now_utc = (
+        datetime.now(UTC)
+        if today == date.today()
+        else datetime.combine(today, datetime.max.time(), tzinfo=UTC)
+    )
     limits = {**DEFAULT_MAX_AGE_DAYS, **(max_age_days or {})}
     stale: list[str] = []
 

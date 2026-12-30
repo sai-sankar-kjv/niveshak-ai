@@ -27,14 +27,46 @@ class ShutdownVerdict(BaseModel):
     cumulative_ai_cost_rs: float = 0.0
 
 
-def count_closed_round_trips(realized_rows: list[dict[str, Any]], open_qty_map: dict[str, int] | None = None) -> int:
-    """Count distinct closed round-trip exit events by `(symbol, sell_date)` rather than raw FIFO lot rows.
+def count_closed_round_trips(
+    realized_rows: list[dict[str, Any]],
+    open_qty_map: dict[str, int] | None = None,
+    *,
+    intents: list[dict[str, Any]] | None = None,
+) -> int:
+    """Count true completed round-trip exits (position returning to 0 shares), never double-counting partial trims.
 
-    Prevents multi-lot pyramid fills or partial trims on the same day from double-counting toward the >=30 skill gate.
+    When `intents` (`COMPLETE` BUY/SELL intents) are provided, replays fills chronologically per symbol and counts
+    each zero-crossing (`running_qty > 0 -> 0`), handling both multiple partial trims and re-entered symbols accurately.
+    Falls back to `(symbol, sell_date)` grouping when only `realized_rows` are provided.
     """
+    if intents:
+        ordered = sorted(
+            intents,
+            key=lambda x: (
+                str(x.get("fill_date") or x.get("target_session_date") or ""),
+                int(x.get("id") or 0),
+            ),
+        )
+        running: dict[str, int] = {}
+        closed = 0
+        for it in ordered:
+            sym = str(it.get("symbol") or "").upper()
+            qty = int(it.get("qty") or 0)
+            if not sym or qty <= 0:
+                continue
+            prev = running.get(sym, 0)
+            if it.get("side") == "BUY":
+                running[sym] = prev + qty
+            elif it.get("side") == "SELL":
+                nxt = max(0, prev - qty)
+                if prev > 0 and nxt == 0:
+                    closed += 1
+                running[sym] = nxt
+        return closed
+
     if not realized_rows:
         return 0
-    # Group exits by (symbol, sell_date); skip trims where same symbol is still open on its latest sell_date
+    # Fallback when only realized_rows are supplied: group by (symbol, sell_date).
     by_sym_dates: dict[str, set[date]] = {}
     for r in realized_rows:
         sym = str(r["symbol"]).upper()
@@ -45,7 +77,6 @@ def count_closed_round_trips(realized_rows: list[dict[str, Any]], open_qty_map: 
     total = 0
     for sym, dates in by_sym_dates.items():
         if sym in still_open and dates:
-            # Exclude the latest sell date if shares are still open (partial trim, not a closed trade)
             total += max(0, len(dates) - 1)
         else:
             total += len(dates)
@@ -111,7 +142,12 @@ def evaluate_shutdown(
         b_ret = round((b_nav / b_cap - 1.0) * 100.0, 2) if b_cap > 0 else 0.0
         lag_pp = round(e_ret - b_ret, 2)
 
-    closed_trades = count_closed_round_trips(bs.realized_rows(book_id), bs.open_qty_map(book_id))
+    complete_intents = bs.list_intents(book_id, statuses=["COMPLETE"], limit=5000)
+    closed_trades = count_closed_round_trips(
+        bs.realized_rows(book_id),
+        bs.open_qty_map(book_id),
+        intents=complete_intents if complete_intents else None,
+    )
 
     base_out = ShutdownVerdict(
         explorer_net_ret_pct=e_ret,
@@ -204,10 +240,12 @@ def begin_closing(
     bs = estore.books
     if not dry_run:
         bs.set_book_status(book_id, "closing", reason)
-        # Cancel any pending PLANNED BUY intents
+        # Cancel any pending PLANNED BUY intents and their planned journal rows
         for intent in bs.list_intents(book_id, statuses=["PLANNED"]):
             if intent["side"] == "BUY":
-                bs.update_intent(intent["id"], status="CANCELLED", reason=f"shutdown closing: {reason}")
+                why_c = f"shutdown closing: {reason}"
+                bs.update_intent(intent["id"], status="CANCELLED", reason=why_c)
+                estore.cancel_planned_journal(intent["symbol"], why_c)
 
     # Queue SELL intents for every open symbol not already queued for target_session_date
     existing_sells = {

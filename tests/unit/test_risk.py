@@ -299,3 +299,12 @@ def test_security_incidents_keep_the_naming_pdf_and_become_a_memo_warning_withou
     assert names_company("Bank of Maharashtra shares fall", "Bank of Maharashtra", "MAHABANK")
     assert names_company("Divi\u2019s Laboratories rallies", "Divi's Laboratories Ltd.", "DIVISLAB")
     assert names_company("Apar Industries wins order", "Apar Industries Ltd.", "APARINDS")
+    # Leading "The " and "<Word> Bank of India" must not generate generic prefixes like "the new" / "central bank".
+    assert not names_company("RBI issues the new cyber rules", "The New India Assurance Company Ltd.", "NIACL")
+    assert names_company("New India Assurance posts profit", "The New India Assurance Company Ltd.", "NIACL")
+    assert not names_company("The central bank warns on inflation", "Central Bank of India", "CENTRALBK")
+    assert not names_company("State Bank of Pakistan raises rates", "State Bank of India", "SBIN")
+    # Partial denial ("denies data leak after cyber attack") is still a confirmed cyber attack.
+    assert macro.is_security_incident(NewsItem(title="Bank denies customer data leak after cyber attack"))
+    assert macro.is_security_incident(NewsItem(title="Company denies data breach following ransomware attack"))
+

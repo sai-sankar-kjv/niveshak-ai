@@ -544,3 +544,387 @@ def test_recent_ipo_short_history_analyze_caps_watchlist_and_keeps_explorer_60_b
     uni = pd.DataFrame([{"symbol": "JPL", "name": "Jio Platforms Limited", "industry": "Telecom", "series": "EQ"}])
     kept, rej = filter_tradable_universe(uni, {"JPL": df42})
     assert kept.empty and rej[0].symbol == "JPL" and "<60 bars" in rej[0].reason
+
+
+def test_events_issuer_only_forced_sell_span_matching_and_coherent_corroboration(monkeypatch):
+    from niveshak.data.providers import events as ev_mod
+    from niveshak.data.providers.events import (
+        classify_event_action,
+        corroborate_and_dedupe_events,
+        tag_events_with_llm,
+    )
+
+    now = datetime(2026, 12, 29, 10, 0, tzinfo=UTC)
+
+    # 1. tag_events_with_llm NEVER appends LLM-extracted symbols onto an nse_company_filing,
+    #    so Company A's adverse filing mentioning held Company B can never forced-sell Company B!
+    filing_a = MarketEvent(
+        event_id="fa", source="nse_announcements", source_kind="nse_company_filing", publisher="NSE",
+        title="Resignation of Statutory Auditor: Company A cites dispute with HELDCO",
+        published_at=now, symbols=["COMPA"], is_official=True,
+    )
+    monkeypatch.setattr(
+        ev_mod,
+        "complete_json",
+        lambda m, s, u, schema, **kw: schema(
+            tags=[{"idx": 0, "sectors": ["IT"], "symbols": ["HELDCO"], "direction": "negative"}]
+        ),
+    )
+    tagged, _ = tag_events_with_llm([filing_a], known_sectors=["IT"], known_symbols={"COMPA", "HELDCO"}, model="m")
+    assert tagged[0].symbols == ["COMPA"]
+    routed_b = classify_event_action(tagged[0], held_symbols={"HELDCO"})
+    assert routed_b.action != "forced_sell"
+    # Even if a caller manually had secondary symbols on an NSE filing, only issuer symbols[0] can trigger forced_sell
+    routed_extra = classify_event_action(filing_a.model_copy(update={"symbols": ["COMPA", "HELDCO"]}), held_symbols={"HELDCO"})
+    assert routed_extra.action != "forced_sell"
+
+    # 2. Longest-span matching + uppercase bare ticker: eliminates CLEAN, BANKINDIA-in-SBIN, and CYIENT-in-CYIENTDLM
+    sym_names = {
+        "CLEAN": "Clean Science and Technology Ltd.",
+        "SBIN": "State Bank of India",
+        "BANKINDIA": "Bank of India",
+        "CYIENT": "Cyient Ltd.",
+        "CYIENTDLM": "Cyient DLM Ltd.",
+    }
+    raw = [
+        MarketEvent(event_id="c1", source="mint", source_kind="media_rss", publisher="Mint", published_at=now,
+                    title="Startup builds deeptech portfolio around clean energy"),
+        MarketEvent(event_id="c2", source="bs", source_kind="media_rss", publisher="Business Standard", published_at=now,
+                    title="Tenneco Clean Air shares rally over 14%"),
+        MarketEvent(event_id="s1", source="mint", source_kind="media_rss", publisher="Mint", published_at=now,
+                    title="State Bank of India restores YONO services after outage"),
+        MarketEvent(event_id="d1", source="bs", source_kind="media_rss", publisher="Business Standard", published_at=now,
+                    title="Cyient DLM shares crashed 35% on guidance cut"),
+    ]
+    matched = match_universe_symbols(raw, sym_names)
+    assert matched[0].symbols == [] and matched[1].symbols == []
+    assert matched[2].symbols == ["SBIN"]
+    assert matched[3].symbols == ["CYIENTDLM"]
+
+    # 3. Opposing polarity OR unrelated neutral stories on the same stock must NOT corroborate each other
+    pos_ev = MarketEvent(event_id="p1", source="et", source_kind="media_rss", publisher="Economic Times",
+                         published_at=now, symbols=["OLECTRA"], title="Olectra wins 700 e-bus order", direction="positive")
+    neg_ev = MarketEvent(
+        event_id="n1", source="mint", source_kind="media_rss", publisher="Mint",
+        published_at=now, symbols=["OLECTRA"], title="Olectra shares plunge on penalty probe", direction="negative",
+    )
+    neu_a = MarketEvent(event_id="u1", source="et", source_kind="media_rss", publisher="Economic Times",
+                        published_at=now, symbols=["RVNL"], title="RVNL among 6 stocks closing above VWAP")
+    neu_b = MarketEvent(event_id="u2", source="mint", source_kind="media_rss", publisher="Mint",
+                        published_at=now, symbols=["RVNL"], title="RVNL dividend record date set for next month")
+    cor = corroborate_and_dedupe_events([pos_ev, neg_ev, neu_a, neu_b])
+    assert all(len(e.corroborating_publishers) == 1 for e in cor)
+
+
+def test_timeline_stale_status_respects_product_cue_and_prior_wave():
+    from niveshak.research.timeline import TimelineMatter, stale_status_contradictions
+
+    matters = [
+        TimelineMatter(
+            matter_id="TL.1", topic_key="product_launch:native_ac", topic_label="Product launch (native ac)",
+            current_status="launched", as_of="2026-12-01", latest_evidence_id="N.1",
+            latest_source="Mint", latest_title="Company launches Native AC", is_official_latest=False,
+        ),
+        TimelineMatter(
+            matter_id="TL.2", topic_key="qip_fundraise#prior1", topic_label="QIP / equity fundraise (earlier)",
+            current_status="completed", as_of="2026-02-10", latest_evidence_id="A.1",
+            latest_source="NSE", latest_title="QIP completed", is_official_latest=True,
+        ),
+    ]
+    # Planning a DIFFERENT product (water purifiers) is NOT contradicted by Native AC already launching!
+    assert stale_status_contradictions(["Company plans to launch water purifiers in FY28."], matters) == []
+    # Calling Native AC itself "plans to launch" IS caught!
+    assert len(stale_status_contradictions(["Company plans to launch Native AC next year."], matters)) == 1
+    # Earlier #prior1 QIP wave does NOT contradict a claim about a new proposed QIP!
+    assert stale_status_contradictions(["Board proposed a new QIP fundraise for FY27."], matters) == []
+
+
+def test_explorer_event_tagging_priority_candidate_ties_cooldown_eod_gap_and_policy_guard(tmp_path: Path, monkeypatch):
+    import numpy as np
+
+    from niveshak.data.providers import events as ev_mod
+    from niveshak.models import DataEnvelope
+    from sandbox.explorer.cycle import run_evening
+    from sandbox.explorer.sectors import SectorRank, discover_candidates
+    from sandbox.explorer.shutdown import begin_closing
+
+    # 1. discover_candidates breaks >75% momentum ties by momentum (not alphabetically!) & honors research cooldown
+    idx = pd.bdate_range(end="2026-12-29", periods=280)
+    def _mom_df(mult: float) -> pd.DataFrame:
+        c = np.linspace(100.0, 100.0 * mult, len(idx))
+        return pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": 1e6}, index=idx)
+
+    uni = pd.DataFrame([
+        {"symbol": "AAA_WEAK", "name": "AAA Weak", "industry": "Healthcare", "series": "EQ"},
+        {"symbol": "ZZZ_STRONG", "name": "ZZZ Strong", "industry": "Healthcare", "series": "EQ"},
+        {"symbol": "COOL_WATCH", "name": "Cool Watch", "industry": "Healthcare", "series": "EQ"},
+    ])
+    pmap = {"AAA_WEAK": _mom_df(2.0), "ZZZ_STRONG": _mom_df(4.0), "COOL_WATCH": _mom_df(5.0)}
+    sr = [SectorRank(sector="Healthcare", stock_count=3, composite_score=20.0)]
+    picks = discover_candidates(
+        uni, pmap, sr, exclude_symbols={"COOL_WATCH"}, limit=5, max_per_sector=5,
+    )
+    assert [p.symbol for p in picks] == ["ZZZ_STRONG", "AAA_WEAK"]
+
+    # 2. update_universe_eod_prices refuses to punch a silent gap when an intermediate NSE session was missed!
+    df_29 = _mom_df(1.2)
+    bhav_31 = pd.DataFrame(
+        [{"open": float(df_29["Close"].iloc[-1]), "high": float(df_29["Close"].iloc[-1]),
+          "low": float(df_29["Close"].iloc[-1]), "close": float(df_29["Close"].iloc[-1]),
+          "prev_close": float(df_29["Close"].iloc[-1]), "volume": 1e6, "date": date(2026, 12, 31)}],
+        index=["GAPCO"],
+    )
+    out_gap = update_universe_eod_prices(
+        ["GAPCO"], {"GAPCO": df_29}, bhavcopy_df=bhav_31,
+        expected_sessions=[date(2026, 12, 29), date(2026, 12, 30), date(2026, 12, 31)],
+        fetch_missing=False,
+    )
+    assert out_gap["GAPCO"].index[-1].date() == date(2026, 12, 29)  # Did NOT jump Dec 29 -> Dec 31!
+
+    # 3. Policy-day 14:03 with negative/untagged policy events must NOT fall back to yesterday's top 5 sectors!
+    db = tmp_path / "pol.db"
+    lock = tmp_path / "pol.lock"
+    estore = ExplorerStore(db)
+    estore.books.ensure_book("sandbox_explorer", kind="sim", strategy_id="explorer_v1", initial_capital=500_000.0)
+    estore.books.ensure_book("sandbox_rules_baseline", kind="sim", strategy_id="rules_momentum_v2", initial_capital=500_000.0)
+    estore.record_run(
+        slot="evening", run_date=date(2027, 1, 31), started_at=datetime(2027, 1, 31, 15, 30, tzinfo=UTC),
+        sectors=[{"sector": "Capital Goods", "composite_score": 25.0}],
+    )
+    estore.upsert_watchlist(
+        symbol="CAPLEAD", industry="Capital Goods", entry_type="buy_now", entry_low=190.0, entry_high=210.0,
+        stop_price=175.0, add_level=220.0, expires_on=date(2027, 2, 15), conviction=0.75,
+        source_tags=["strong_sector"], thesis_summary="Watch only", plan={}, status="watching",
+    )
+    ex_neg = run_execute(
+        db_path=db, lock_path=lock, now_ist=datetime(2027, 2, 1, 14, 3, tzinfo=IST), notify=False,
+        quotes_override={"CAPLEAD": LiveQuote(symbol="CAPLEAD", ltp=200.0, vol_completed_bars=5000, fresh=True)},
+        intraday_events_fetcher=lambda: [
+            MarketEvent(event_id="neg1", source="rbi_press", source_kind="regulator_rss", publisher="RBI",
+                        title="Markets slump as fiscal deficit widens", direction="negative"),
+        ],
+    )
+    assert ex_neg["policy_buys_queued"] == []
+
+    # 4. Premarket respects sector room already committed by evening PLANNED BUY intents (40% cap = Rs 2,00,000)!
+    today_pm = date(2027, 2, 2)
+    estore.books.create_intent(
+        "sandbox_explorer", target_session_date=today_pm, symbol="EXISTING_CG", instrument_token="SIM:EXISTING_CG",
+        industry="Capital Goods", side="BUY", action="BUY", qty=1950, decision_price=100.0, stop_price=85.0,
+        reason="evening buy occupying 39% of Capital Goods",
+    )
+    pm_cap = run_premarket(
+        db_path=db, lock_path=lock, now_ist=datetime(2027, 2, 2, 8, 30, tzinfo=IST), notify=False,
+        symbol_names_override={"CAPLEAD": "CapLead Engineering Ltd."},
+        events_fetcher=lambda: (
+            [
+                MarketEvent(event_id="cp1", source="et", source_kind="media_rss", publisher="Economic Times",
+                            title="CapLead Engineering wins Rs 500 crore defence order"),
+                MarketEvent(event_id="cp2", source="mint", source_kind="media_rss", publisher="Mint",
+                            title="Analysts upgrade CapLead Engineering after strong order book"),
+            ],
+            [],
+        ),
+    )
+    # Remaining Capital Goods room is Rs 5,000 (1% of NAV) < 2% min starter -> MUST NOT breach 40% sector cap!
+    assert "CAPLEAD" not in pm_cap["added_watchlist_buys"]
+
+    # 5. Orphaned planned journal from yesterday's EXPIRED intent gets cancelled on today's execute,
+    #    and begin_closing also cancels planned journals.
+    estore.add_journal_entry(
+        symbol="OLDEXP", industry="IT", thesis="t", invalidation="s", conviction=0.6,
+        source_tags=["strong_sector"], entry_plan={}, entry_date=date(2027, 2, 1), status="planned",
+    )
+    estore.books.create_intent(
+        "sandbox_explorer", target_session_date=date(2027, 2, 1), symbol="OLDEXP", instrument_token="SIM:OLDEXP",
+        industry="IT", side="BUY", action="BUY", qty=10, decision_price=100.0, stop_price=85.0, reason="stale",
+    )
+    run_execute(
+        db_path=db, lock_path=lock, now_ist=datetime(2027, 2, 2, 9, 33, tzinfo=IST), notify=False,
+        quotes_override={},
+    )
+    assert estore.list_journal(status="cancelled", symbol="OLDEXP")
+
+    estore.add_journal_entry(
+        symbol="CLOSEME", industry="IT", thesis="t", invalidation="s", conviction=0.6,
+        source_tags=["strong_sector"], entry_plan={}, entry_date=date(2027, 2, 3), status="planned",
+    )
+    estore.books.create_intent(
+        "sandbox_explorer", target_session_date=date(2027, 2, 3), symbol="CLOSEME", instrument_token="SIM:CLOSEME",
+        industry="IT", side="BUY", action="BUY", qty=10, decision_price=100.0, stop_price=85.0, reason="queued",
+    )
+    begin_closing(estore, book_id="sandbox_explorer", target_session_date=date(2027, 2, 3),
+                  current_prices={}, reason="test shutdown")
+    assert estore.list_journal(status="cancelled", symbol="CLOSEME")
+
+    # 6. run_evening sends RSS events to tag_events_with_llm (not buried behind 30 NSE filings) & calls refresh=True post-close
+    from sandbox.explorer import agent as exp_agent
+
+    tagged_inputs: list[list[MarketEvent]] = []
+    monkeypatch.setattr(ev_mod, "tag_events_with_llm", lambda evs, **kw: (tagged_inputs.append(list(evs)), (evs, []))[1])
+    monkeypatch.setattr(
+        exp_agent,
+        "complete_json",
+        lambda m, s, u, schema, **kw: schema(action="PASS", conviction=0.2, target_weight_pct=0.0, rationale="test"),
+    )
+    refresh_calls: dict[str, list[bool]] = {"index": [], "surv": [], "bands": []}
+
+    class _RefreshTrackDS:
+        def index_prices(self, ticker: str, refresh: bool = False):
+            refresh_calls["index"].append(refresh)
+            return DataEnvelope(dataset="prices", data=df_29, as_of=date(2026, 12, 29))
+
+        def surveillance(self, refresh: bool = False):
+            refresh_calls["surv"].append(refresh)
+            return DataEnvelope(dataset="surveillance", data={})
+
+        def price_bands(self, refresh: bool = False):
+            refresh_calls["bands"].append(refresh)
+            return DataEnvelope(dataset="price_bands", data={})
+
+        def announcements(self, sym: str, refresh: bool = False):
+            return DataEnvelope(dataset="announcements", data=[])
+
+    nse_30 = [
+        MarketEvent(event_id=f"n{i}", source="nse", source_kind="nse_company_filing", publisher="NSE",
+                    title=f"Trading window closure #{i}", symbols=["AAA_WEAK"], is_official=True)
+        for i in range(30)
+    ]
+    rss_1 = MarketEvent(event_id="r1", source="mint", source_kind="media_rss", publisher="Mint",
+                        title="ZZZ Strong shares crash 20% on guidance cut")
+    run_evening(
+        db_path=tmp_path / "ev_tag.db", lock_path=tmp_path / "ev_tag.lock",
+        phase1_locks=[], ds=_RefreshTrackDS(),
+        now_ist=datetime(2026, 12, 29, 21, 0, tzinfo=IST),
+        use_llm=True, dry_run=True, notify=False, run_baseline=False,
+        universe_override=uni, eod_prices_override=pmap,
+        events_fetcher=lambda: (nse_30 + [rss_1], []),
+        corporate_calendar_override=[],
+        deep_research_fn=lambda sym: {"research": {"llm_used": True, "findings": []}, "data": {}, "timeline": []},
+    )
+    assert tagged_inputs and all(e.source_kind != "nse_company_filing" for e in tagged_inputs[0])
+    assert tagged_inputs[0][0].event_id == "r1" and tagged_inputs[0][0].direction == "negative"
+    assert True in refresh_calls["index"] and True in refresh_calls["surv"] and True in refresh_calls["bands"]
+
+
+def test_explorer_baseline_avoid_roundtrip_zero_crossings_and_web_multilot_ai_cost(tmp_path: Path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    # 1. evaluate_explorer_stops exits AVOID holdings (Phase 1 rules_only parity)
+    db = tmp_path / "rt.db"
+    estore = ExplorerStore(db)
+    estore.books.ensure_book("sandbox_explorer", kind="sim", strategy_id="explorer_v1", initial_capital=500_000.0)
+    estore.books.record_buy_fill(
+        "sandbox_explorer", symbol="BADGOV", industry="IT", qty=40, fill_price=100.0,
+        fill_date=date(2026, 12, 1), stop_price=85.0, brokerage_rs=20.0,
+    )
+    # Also pyramid a second lot of GOODCO to test /explorer multi-lot aggregation!
+    estore.books.record_buy_fill(
+        "sandbox_explorer", symbol="GOODCO", industry="Healthcare", qty=20, fill_price=200.0,
+        fill_date=date(2026, 12, 1), stop_price=170.0, brokerage_rs=20.0,
+    )
+    estore.books.record_buy_fill(
+        "sandbox_explorer", symbol="GOODCO", industry="Healthcare", qty=20, fill_price=240.0,
+        fill_date=date(2026, 12, 10), stop_price=195.0, brokerage_rs=20.0,
+    )
+    idx = pd.bdate_range(end="2026-12-29", periods=80)
+    df = pd.DataFrame({"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Volume": 5e5}, index=idx)
+    rep = evaluate_explorer_stops(
+        estore.books, "sandbox_explorer", latest_session=date(2026, 12, 29),
+        prices_map={"BADGOV": df, "GOODCO": df}, avoid_symbols={"BADGOV"},
+    )
+    assert [e.symbol for e in rep.exits] == ["BADGOV"] and "AVOID" in rep.exits[0].reason
+
+    # 2. count_closed_round_trips via COMPLETE intents counts zero-crossings accurately across trims & re-entries!
+    intents = [
+        {"id": 1, "symbol": "TRIMCO", "side": "BUY", "qty": 100, "fill_date": date(2026, 1, 5)},
+        {"id": 2, "symbol": "TRIMCO", "side": "SELL", "qty": 30, "fill_date": date(2026, 2, 5)},   # trim -> 70
+        {"id": 3, "symbol": "TRIMCO", "side": "SELL", "qty": 30, "fill_date": date(2026, 3, 5)},   # trim -> 40
+        {"id": 4, "symbol": "TRIMCO", "side": "SELL", "qty": 40, "fill_date": date(2026, 4, 5)},   # exit -> 0 (1!)
+        {"id": 5, "symbol": "REENTRY", "side": "BUY", "qty": 50, "fill_date": date(2026, 1, 10)},
+        {"id": 6, "symbol": "REENTRY", "side": "SELL", "qty": 50, "fill_date": date(2026, 3, 10)}, # exit -> 0 (2!)
+        {"id": 7, "symbol": "REENTRY", "side": "BUY", "qty": 25, "fill_date": date(2026, 5, 10)},  # still open
+    ]
+    assert count_closed_round_trips([], {"REENTRY": 25}, intents=intents) == 2
+
+    # 3. /explorer aggregates multi-lot GOODCO into ONE holding card (qty 40, avg Rs 220, stop Rs 195) & deducts AI cost!
+    estore.books.record_nav("sandbox_explorer", as_of=date(2026, 12, 1), raw_nav=500_000, modelled_nav=500_000,
+                            cash=500_000, modelled_cash=500_000, equity_value=0)
+    estore.books.record_nav("sandbox_explorer", as_of=date(2026, 12, 31), raw_nav=510_000, modelled_nav=510_000,
+                            cash=510_000, modelled_cash=510_000, equity_value=0)
+    estore.record_prorated_ai_cost(date(2026, 12, 1), date(2026, 12, 31), 2000.0)
+    ctx = web_app._explorer_page_context(db)
+    good_cards = [h for h in ctx["holdings"] if h["symbol"] == "GOODCO"]
+    assert len(good_cards) == 1
+    assert good_cards[0]["remaining_qty"] == 40
+    assert good_cards[0]["buy_price"] == 220.0
+    assert good_cards[0]["stop_price"] == 195.0
+    exp_comp = ctx["comparisons"][0]
+    assert exp_comp["nav"] == 508_000.0 and exp_comp["ret_pct"] == 1.6
+
+    monkeypatch.setattr(web_app, "_explorer_page_context", lambda: ctx)
+    resp = TestClient(web_app.app).get("/explorer")
+    assert resp.status_code == 200 and "2 open holding(s)" in resp.text
+
+
+def test_pipeline_research_only_skips_analyst_and_risk_llm_and_extract_memo_context(tmp_path: Path, fixtures, monkeypatch):
+    from niveshak.agents import analysts as analysts_mod
+    from niveshak.agents.graph import Pipeline
+    from niveshak.research import agent as ragent
+    from niveshak.research import debate as rdebate
+    from sandbox.explorer.cycle import _extract_memo_context
+    from tests.unit.test_agents import FakeService
+
+    pipe = Pipeline(
+        service=FakeService(fixtures),
+        checkpoint=False,
+        reports_dir=tmp_path / "r",
+        persist_shared_state=False,
+        save_reports=False,
+    )
+    analyst_llm_flags: list[bool] = []
+    rm_llm_flags: list[bool] = []
+    orig_run_analyst = analysts_mod.run_analyst
+    orig_run_rm = analysts_mod.run_risk_manager
+
+    def spy_analyst(agent, facts, model, use_llm, *a, **kw):
+        analyst_llm_flags.append(bool(use_llm))
+        return orig_run_analyst(agent, facts, model, False, *a, **kw)
+
+    def spy_rm(plan, facts, reports, model, use_llm, *a, **kw):
+        rm_llm_flags.append(bool(use_llm))
+        return orig_run_rm(plan, facts, reports, model, False, *a, **kw)
+
+    def fake_complete(model, system, user, schema, *a, **kw):
+        if schema is ragent.Step:
+            return ragent.Step(
+                action="finish",
+                findings=[ragent.Finding(
+                    claim="Price momentum is strong", evidence_ids=["F.technical.price"],
+                    type="fact", direction="positive", materiality="medium",
+                )],
+            )
+        if schema is rdebate.SideOut:
+            return schema(arguments=[{"point": "price ok", "evidence_ids": ["F.technical.price"]}])
+        if schema is rdebate.JudgeOut:
+            return schema(stronger_side="bull", thesis_robustness="strong", swing_factor="margins",
+                          what_would_change_mind=[], human_review=False)
+        raise AssertionError(f"unexpected schema: {schema}")
+
+    from niveshak.agents import graph as graph_mod
+
+    monkeypatch.setattr(graph_mod, "run_analyst", spy_analyst)
+    monkeypatch.setattr(graph_mod, "run_risk_manager", spy_rm)
+    for mod in (ragent, rdebate):
+        monkeypatch.setattr(mod, "complete_json", fake_complete)
+    monkeypatch.setattr(pipe, "use_llm", lambda req: (bool(req), ""))
+
+    st = pipe.run("TEST", llm=True, research=True, with_documents=False, research_only=True)
+    assert analyst_llm_flags == [False, False, False]
+    assert rm_llm_flags == [False]
+    assert st["research"]["llm_used"] is True
+    assert st["debate"]["llm_used"] is True
+    ctx = _extract_memo_context(st)
+    assert ctx["rating"] and ctx["fundamentals"] and ctx["debate_judge"]["stronger_side"] == "bull"
+
+

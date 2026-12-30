@@ -133,13 +133,21 @@ def update_universe_eod_prices(
     cached_prices: dict[str, pd.DataFrame],
     *,
     bhavcopy_df: pd.DataFrame | None = None,
+    expected_sessions: list[date] | None = None,
     chunk_size: int = 80,
     fetch_missing: bool = True,
     on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Maintain ~748-stock EOD OHLCV efficiently: append NSE bulk bhavcopy bar + chunked yf.download only for missing."""
+    """Maintain ~748-stock EOD OHLCV efficiently: append NSE bulk bhavcopy bar + chunked yf.download only for missing.
+
+    When `expected_sessions` is provided (from Nifty 500 trading dates), also refreshes any symbol that skipped an
+    intermediate trading session (avoiding silent multi-day holes when an evening run was missed) or lagged behind
+    `expected_sessions[-1]` when bhavcopy failed/lagged.
+    """
     out: dict[str, pd.DataFrame] = {}
     need_hist: list[str] = []
+    sess_sorted = sorted(set(expected_sessions or ()))
+    latest_expected = sess_sorted[-1] if sess_sorted else None
 
     for sym in symbols:
         df = cached_prices.get(sym)
@@ -179,9 +187,8 @@ def update_universe_eod_prices(
                 except Exception:  # noqa: BLE001
                     continue
 
-    # Overlay latest NSE EOD bhavcopy row ONLY when prev_close matches adjusted Yahoo Close within 1.5%.
-    # On ex-dividend / ex-bonus / ex-split dates, raw bhavcopy would inject an unadjusted discontinuity, so
-    # re-download a clean auto_adjust=True history from Yahoo instead of mixing adjusted + unadjusted prices.
+    # Overlay latest NSE EOD bhavcopy row ONLY when prev_close matches adjusted Yahoo Close within 1.5% AND
+    # no intermediate NSE trading session was skipped between df.index[-1] and bhavcopy's date.
     discontinuous: list[str] = []
     appended = 0
     if isinstance(bhavcopy_df, pd.DataFrame) and not bhavcopy_df.empty:
@@ -195,7 +202,12 @@ def update_universe_eod_prices(
             if not isinstance(b_date, date):
                 continue
             ts = pd.Timestamp(b_date)
+            last_d = df.index[-1].date()
             if ts > df.index[-1]:
+                skipped_mid_session = any(last_d < sd < b_date for sd in sess_sorted)
+                if skipped_mid_session:
+                    discontinuous.append(sym)
+                    continue
                 last_adj_close = float(df["Close"].iloc[-1])
                 raw_prev = r.get("prev_close")
                 prev_ok = True
@@ -220,8 +232,16 @@ def update_universe_eod_prices(
                 appended += 1
         if on_progress:
             on_progress(
-                f"NSE bhavcopy overlay: {appended} appended, {len(discontinuous)} ex-date adjusted refresh(es)"
+                f"NSE bhavcopy overlay: {appended} appended, {len(discontinuous)} ex-date/gap adjusted refresh(es)"
             )
+
+    # If bhavcopy failed or lagged behind Nifty 500's latest session, refresh lagging symbols from Yahoo too.
+    if latest_expected is not None:
+        disc_set = set(discontinuous)
+        for sym, df in out.items():
+            if sym not in disc_set and df.index[-1].date() < latest_expected:
+                discontinuous.append(sym)
+                disc_set.add(sym)
 
     if fetch_missing and discontinuous:
         for i in range(0, len(discontinuous), chunk_size):
@@ -444,12 +464,18 @@ def discover_candidates(
     events: list[MarketEvent] | None = None,
     *,
     held_symbols: set[str] | None = None,
+    exclude_symbols: set[str] | None = None,
     limit: int = 8,
     top_sectors: int = 5,
     max_per_sector: int = 2,
 ) -> list[CandidateIdea]:
-    """Generate tagged research candidates from strong sectors, major events, unusual volume/price, and momentum."""
+    """Generate tagged research candidates from strong sectors, major events, unusual volume/price, and momentum.
+
+    `exclude_symbols` (e.g., recently researched WATCH/PASS names within cooldown) are skipped unless they have
+    a fresh positive `major_event` today, preventing Explorer from re-researching the exact same names every night.
+    """
     held = {s.upper() for s in (held_symbols or set())}
+    excluded = {s.upper() for s in (exclude_symbols or set())}
     sec_pos = {sr.sector: i + 1 for i, sr in enumerate(sector_ranks)}
     top_sec_set = {sr.sector for sr in sector_ranks[:top_sectors]}
 
@@ -463,6 +489,8 @@ def discover_candidates(
     for _, row in universe_df.iterrows():
         sym = str(row["symbol"]).strip().upper()
         if sym in held:
+            continue
+        if sym in excluded and sym not in ev_by_sym:
             continue
         df = prices_map.get(sym)
         if df is None or len(df) < 60:
@@ -513,7 +541,8 @@ def discover_candidates(
             score += min(25.0, 12.0 + m["ret_1d"] + m["vol_ratio"] * 2.0)
         if m["mom_12_1"] is not None and m["mom_12_1"] >= mom_p85 and m["in_up"]:
             sources.append("momentum_leader")
-            score += min(30.0, 15.0 + m["mom_12_1"] * 0.2)
+            mom_v = max(0.0, float(m["mom_12_1"]))
+            score += min(35.0, 15.0 + min(mom_v, 100.0) * 0.15 + max(0.0, mom_v - 100.0) * 0.05)
 
         if not sources:
             continue
@@ -536,7 +565,15 @@ def discover_candidates(
             )
         )
 
-    ideas.sort(key=lambda x: x.score, reverse=True)
+    # Break score ties by 12-1m momentum and liquidity (never alphabetical ticker order!).
+    ideas.sort(
+        key=lambda x: (
+            x.score,
+            x.momentum_12_1_pct if x.momentum_12_1_pct is not None else -999.0,
+            x.adtv_cr,
+        ),
+        reverse=True,
+    )
     if max_per_sector <= 0:
         return ideas[:limit]
     # Pass 1: diversify across strong sectors (at most `max_per_sector` per sector) so one sector never crowds out the run.

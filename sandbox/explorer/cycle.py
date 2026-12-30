@@ -12,7 +12,7 @@ Hard invariants:
 from __future__ import annotations
 
 import logging
-import re
+import math
 import traceback
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -44,7 +44,7 @@ from niveshak.kernel.risk import OrderProposal, RiskGuard
 from niveshak.kernel.scorecard import compute_book_nav
 from niveshak.kernel.strategy import RulesMomentumStrategy, StrategyContext
 from niveshak.kernel.trader import Trader
-from niveshak.models import InvestmentMemo
+from niveshak.models import InvestmentMemo, Rating
 from niveshak.research.timeline import check_data_freshness
 from niveshak.watch.notify import dispatch_markdown, flush_failed_alerts, load_dotenv, notify_failure
 from sandbox.explorer.agent import _conviction_to_weight_pct, decide_candidate, review_holding_thesis, weight_to_qty
@@ -151,29 +151,162 @@ def _dispatch_explorer_msg(
     )
 
 
-_NEG_MEDIA_RE = re.compile(
-    r"\b(?:fraud|raid|raids|arrest|default|insolvency|cirp|sebi\s+(?:bans?|bars?|fines?|penal|order)|"
-    r"auditor\s+resign|downgrad|slumps?|plunges?|crashes?|tumbles?|misses?\s+estimates?|loss\s+widens?|"
-    r"probe|investigation|penalty|show\s+cause|recall|plant\s+shut|fire\s+at|pledge\s+invok)\b",
-    re.I,
-)
-_POS_MEDIA_RE = re.compile(
-    r"\b(?:bags?\s+order|wins?\s+(?:order|contract)|upgrad(?:es?|ed)|beats?\s+estimates?|"
-    r"profit\s+(?:jumps?|surges?|soars?)|new\s+plant|commissions?|launch(?:es|ed)|buyback)\b",
-    re.I,
-)
-
-
 def _infer_media_direction(ev: ev_mod.MarketEvent) -> ev_mod.MarketEvent:
-    """Deterministic direction fallback for overnight/intraday media headlines when LLM tagging is off."""
-    if ev.direction != "neutral":
-        return ev
-    text = f"{ev.title} {ev.summary}"
-    if _NEG_MEDIA_RE.search(text):
-        return ev.model_copy(update={"direction": "negative"})
-    if _POS_MEDIA_RE.search(text):
-        return ev.model_copy(update={"direction": "positive"})
-    return ev
+    """Deterministic direction fallback for media/regulator headlines using shared `events.infer_event_direction`."""
+    d = ev_mod.infer_event_direction(ev)
+    return ev if d == ev.direction else ev.model_copy(update={"direction": d})
+
+
+def _extract_memo_context(st_res: dict[str, Any]) -> dict[str, Any]:
+    """Extract compact structured facts, valuation, gates, red flags, and debate verdict from Pipeline state."""
+    memo: InvestmentMemo | None = st_res.get("memo")
+    debate = st_res.get("debate") or {}
+    out: dict[str, Any] = {}
+    if memo is not None:
+        fm = (memo.facts.get("fundamental").metrics if memo.facts.get("fundamental") else {}) or {}
+        tm = (memo.facts.get("technical").metrics if memo.facts.get("technical") else {}) or {}
+        red_flags = [
+            rf
+            for f in (memo.facts or {}).values()
+            for rf in (f.red_flags or [])
+        ]
+        failed_gates = [
+            {"name": g.name, "effect": g.effect, "detail": g.detail[:120]}
+            for g in (memo.gates or [])
+            if not g.passed
+        ]
+        val = memo.valuation or {}
+        out.update({
+            "rating": memo.rating.value,
+            "composite_score": memo.composite_score,
+            "confidence": memo.confidence,
+            "fundamentals": {
+                k: fm.get(k)
+                for k in (
+                    "pe", "median_pe_5y", "pb", "roe_pct", "roce_pct", "sales_cagr_3y", "eps_cagr_3y",
+                    "ocf_to_pat_latest", "ocf_to_pat_3y", "net_debt_cr", "debt_to_equity", "promoter_pledged_pct",
+                )
+                if fm.get(k) is not None
+            },
+            "microstructure": {
+                k: tm.get(k)
+                for k in ("delivery_pct", "circuit_band_pct", "surveillance_flags", "ipo_lockin_cliff")
+                if tm.get(k) is not None
+            },
+            "valuation": {
+                k: val.get(k)
+                for k in (
+                    "reverse_dcf_implied_growth_pct", "historical_growth_pct",
+                    "market_expectation", "base_fair_value", "base_upside_pct",
+                )
+                if val.get(k) is not None
+            },
+            "failed_gates": failed_gates[:6],
+            "red_flags": red_flags[:6],
+            "human_review": memo.human_review or "",
+        })
+    judge = (debate or {}).get("judge") or {}
+    if judge:
+        out["debate_judge"] = {
+            k: judge.get(k)
+            for k in ("stronger_side", "thesis_robustness", "swing_factor", "human_review", "human_review_reason")
+            if judge.get(k) is not None
+        }
+    return out
+
+
+def _latest_evening_mood(estore: ExplorerStore) -> str:
+    for r in estore.recent_runs(limit=10):
+        if r.get("slot") == "evening" and isinstance(r.get("mood"), dict) and r["mood"].get("mood"):
+            return str(r["mood"]["mood"])
+    return "neutral"
+
+
+def _filter_proposals_with_planned_room(
+    estore: ExplorerStore,
+    book_id: str,
+    proposals: list[OrderProposal],
+    prices: dict[str, float],
+    rg_cfg: dict[str, Any],
+    *,
+    session_date: date,
+) -> list[OrderProposal]:
+    """Run unmodified RiskGuard while accounting for cash & sector room already committed to today's PLANNED BUYs."""
+    bs = estore.books
+    book = bs.get_book(book_id)
+    if not book or not proposals:
+        return []
+    brokerage = float(rg_cfg.get("flat_brokerage_rs", 20.0))
+    planned_buys = [
+        i
+        for i in bs.list_intents(book_id, statuses=["PLANNED", "SUBMITTED"], session_date=session_date)
+        if i["side"] == "BUY"
+    ]
+    committed_cash = sum(int(i["qty"]) * float(i["decision_price"]) + brokerage for i in planned_buys)
+    planned_sec: dict[str, float] = {}
+    for i in planned_buys:
+        ind = i.get("industry") or "Unknown"
+        planned_sec[ind] = planned_sec.get(ind, 0.0) + int(i["qty"]) * float(i["decision_price"])
+
+    rem_cash = max(0.0, float(book["cash"]) - committed_cash)
+    pf = bs.portfolio_dict(book_id, prices, today=session_date)
+    book_nav = max(1.0, float(pf["capital"]))
+    max_sec_amt = book_nav * float(rg_cfg.get("max_sector_pct", 40.0)) / 100.0
+    min_pos_amt = book_nav * float(rg_cfg.get("min_position_pct", 2.0)) / 100.0
+
+    # Pre-clip BUY proposals for sector room already occupied by open holdings + today's PLANNED BUYs.
+    open_sec: dict[str, float] = {}
+    for h in pf.get("holdings") or []:
+        ind = h.get("sector") or "Unknown"
+        open_sec[ind] = open_sec.get(ind, 0.0) + int(h["qty"]) * float(prices.get(h["symbol"]) or h["avg_cost"])
+
+    sec_used = dict(open_sec)
+    for ind, val in planned_sec.items():
+        sec_used[ind] = sec_used.get(ind, 0.0) + val
+
+    pre_clipped: list[OrderProposal] = []
+    for p in proposals:
+        if p.side != "BUY":
+            pre_clipped.append(p)
+            continue
+        room = max(0.0, max_sec_amt - sec_used.get(p.industry, 0.0))
+        max_q = math.floor(room / p.decision_price) if p.decision_price > 0 else 0
+        q_use = min(int(p.qty), max_q)
+        if q_use <= 0 or (q_use * p.decision_price) < min_pos_amt:
+            continue
+        sec_used[p.industry] = sec_used.get(p.industry, 0.0) + q_use * p.decision_price
+        pre_clipped.append(p.model_copy(update={"qty": q_use}))
+
+    if not pre_clipped:
+        return []
+    rd = RiskGuard(bs, rg_cfg).filter_and_clip(book_id, pre_clipped, prices, broker_avail_cash=rem_cash)
+    return list(rd.approved)
+
+
+_POLICY_SECTOR_CUES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Financial Services", ("rbi", "rate cut", "repo cut", "liquidity", "banking", "nbfc", "credit growth")),
+    ("Capital Goods", ("capex", "defence", "defense", "manufacturing", "railways", "electronics", "pli")),
+    ("Construction", ("infrastructure", "highways", "roads", "ports", "housing", "urban development")),
+    ("Power", ("power", "renewable", "solar", "grid", "nuclear", "electricity")),
+    ("Realty", ("affordable housing", "real estate", "pmay", "rate cut")),
+    ("Automobile and Auto Components", ("ev ", "electric vehicle", "auto", "gst cut")),
+    ("Healthcare", ("pharma", "healthcare", "medical devices", "hospital")),
+    ("Fast Moving Consumer Goods", ("income tax", "tax relief", "consumption", "rural", "fmcg")),
+)
+
+
+def _match_policy_sectors(events: list[ev_mod.MarketEvent], known_sectors: set[str]) -> list[ev_mod.MarketEvent]:
+    """Attach NSE sectors to macro/policy RSS headlines using explicit tags + policy keyword cues."""
+    out: list[ev_mod.MarketEvent] = []
+    for ev in events:
+        secs = list(ev.sectors)
+        low = f"{ev.title} {ev.summary}".lower()
+        for sec, cues in _POLICY_SECTOR_CUES:
+            if (not known_sectors or sec in known_sectors) and sec not in secs:
+                if any(c in low for c in cues):
+                    secs.append(sec)
+        out.append(ev if secs == ev.sectors else ev.model_copy(update={"sectors": secs}))
+    return out
 
 
 def _remaining_llm_budget(estore: ExplorerStore, ecfg: dict[str, Any], run_date: date) -> int:
@@ -277,6 +410,7 @@ def _run_matched_baseline_evening(
                 return list(env.data)
         return []
 
+    avoid_syms = {m.symbol for m, _ in held_rows if m.rating == Rating.AVOID}
     stop_rep = evaluate_explorer_stops(
         bs,
         base_id,
@@ -288,6 +422,7 @@ def _run_matched_baseline_evening(
         announcements_fn=lambda s: (ds.announcements(s).data or []) if ds.announcements(s).ok else [],
         corp_actions_fn=_corp_act,
         hard_surveillance_symbols=hard_surveillance_symbols,
+        avoid_symbols=avoid_syms,
         dry_run=dry_run,
     )
     exits = list(stop_rep.exits)
@@ -492,8 +627,22 @@ def _run_evening_inner(
         if not lock_ok:
             alerts.append(f"Phase 1 lock timeout ({lock_note}) — skipping new buys tonight")
 
-        # In `closing` state: ZERO LLM calls, ZERO buys, ensure all open lots have SELL intents queued
+        # In `closing` state: ZERO LLM calls, ZERO buys; finalize immediately if already flat, else queue sells
         if book and book["status"] == "closing":
+            if not estore.books.open_qty_map(book_id):
+                retired_now = finalize_if_flat(
+                    estore,
+                    book_id=book_id,
+                    notify_fn=(
+                        (lambda t, b: _dispatch_explorer_msg(t, b, s, spool_on_failure=True, alert_source="explorer shutdown"))
+                        if notify
+                        else None
+                    ),
+                    uninstall_plists_fn=uninstall_explorer_schedules,
+                    current_plist_label=EVENING_LABEL,
+                    dry_run=dry_run,
+                )
+                return {"ok": True, "status": "retired" if retired_now else "closing", "retired_now": retired_now, "llm_calls": 0}
             cur_px: dict[str, float] = {}
             for sym in estore.books.open_qty_map(book_id):
                 env = service.prices(sym)
@@ -511,6 +660,15 @@ def _run_evening_inner(
             alerts.append("Daily Copilot LLM call budget exhausted — running deterministically")
             use_llm = False
 
+        # Post-close weekday refresh guard (mirrors Phase 1 EOD gate so 12h daytime caches never serve yesterday's session!).
+        post_close_refresh = now_i.weekday() < 5 and (now_i.hour, now_i.minute) >= (15, 35)
+
+        def _fetch_opt_refresh(fn, do_refresh: bool):
+            try:
+                return fn(refresh=do_refresh)
+            except TypeError:
+                return fn()
+
         with track_llm_usage(budget_calls=budget if use_llm else 0) as tracker:
             # 1. Load ~748-stock Nifty Total Market universe (excluding 3 REITs/InvITs)
             _log("1/8 Loading Nifty Total Market universe (excluding REITs/InvITs)...")
@@ -525,12 +683,20 @@ def _run_evening_inner(
             known_sectors = sorted({v for v in sym_inds.values() if v and v != "Unknown"})
             _log(f"Universe ready: {len(uni_df)} equities across {len(known_sectors)} sectors")
 
-            # 2. Update EOD prices via NSE bulk bhavcopy + chunked yf.download
+            # 2. Fetch fresh post-close benchmark & bhavcopy, then update EOD prices with missing-session gap guard
             _log("2/8 Updating EOD prices (cache + NSE bulk bhavcopy)...")
+            bench_env = _fetch_opt_refresh(lambda **kw: service.index_prices(yahoo_mod.NIFTY500, **kw), post_close_refresh)
+            bench_df = bench_env.data if (bench_env.ok and isinstance(bench_env.data, pd.DataFrame)) else None
+            # Before NSE close (15:35 IST) on a weekday, trim any incomplete intraday bar for today.
+            if bench_df is not None and not bench_df.empty and not post_close_refresh and now_i.weekday() < 5:
+                prior_b = bench_df[bench_df.index < pd.Timestamp(today)]
+                bench_df = prior_b if not prior_b.empty else bench_df
+            expected_sessions = [d.date() for d in bench_df.index[-30:]] if (bench_df is not None and not bench_df.empty) else []
+
             if eod_prices_override is not None:
                 prices_map = dict(eod_prices_override)
             else:
-                bc_env = service.bhavcopy()
+                bc_env = _fetch_opt_refresh(service.bhavcopy, post_close_refresh)
                 bhav_df = bc_env.data if (bc_env.ok and isinstance(bc_env.data, pd.DataFrame)) else None
                 cached_p: dict[str, pd.DataFrame] = {}
                 for sym in uni_df["symbol"].tolist():
@@ -541,6 +707,7 @@ def _run_evening_inner(
                     uni_df["symbol"].tolist(),
                     cached_p,
                     bhavcopy_df=bhav_df,
+                    expected_sessions=expected_sessions,
                     fetch_missing=True,
                     on_progress=on_progress,
                 )
@@ -559,8 +726,6 @@ def _run_evening_inner(
                 if persisted:
                     _log(f"Persisted {persisted} updated EOD series into explorer.db")
 
-            bench_env = service.index_prices(yahoo_mod.NIFTY500)
-            bench_df = bench_env.data if (bench_env.ok and isinstance(bench_env.data, pd.DataFrame)) else None
             latest_session = (
                 bench_df.index[-1].date()
                 if bench_df is not None and not bench_df.empty
@@ -569,48 +734,73 @@ def _run_evening_inner(
             target_session = next_trading_day(latest_session, holidays)
             _log(f"EOD ready: {len(prices_map)} symbols · session {latest_session} -> target {target_session}")
 
-            # 3. Fetch, wire-dedupe, match, tag & classify events
+            # 3. Fetch, match, infer direction, tag RSS/regulator events (NEVER buried behind 1,300 raw NSE filings!), & classify
             _log("3/8 Fetching NSE announcements, corporate calendar & RSS event feeds...")
             if events_fetcher is not None:
                 raw_events, ev_warns = events_fetcher()
             else:
                 raw_events, ev_warns = ev_mod.fetch_rss_feeds(service.http, lookback_hours=48)
                 try:
-                    raw_events = ev_mod.fetch_nse_all_announcements(service.http, lookback_days=2) + raw_events
+                    raw_events = raw_events + ev_mod.fetch_nse_all_announcements(service.http, lookback_days=2)
                 except Exception as e:  # noqa: BLE001
                     ev_warns.append(f"NSE all-company announcements failed: {e}")
             alerts.extend(ev_warns[:5])
 
             matched = ev_mod.match_universe_symbols(raw_events, sym_names, sym_inds)
-            deduped = ev_mod.corroborate_and_dedupe_events(matched)
-            tag_note = " (tagging with LLM...)" if (use_llm and deduped) else ""
-            _log(f"Events: {len(raw_events)} raw -> {len(deduped)} deduped{tag_note}")
-            if use_llm and deduped:
+            # Apply deterministic direction inference to RSS/regulator items first so crashes/breaches are NEVER neutral!
+            directed = [
+                ev if ev.source_kind == "nse_company_filing" else _infer_media_direction(ev)
+                for ev in matched
+            ]
+            deduped = ev_mod.corroborate_and_dedupe_events(directed)
+            rss_like = [e for e in deduped if e.source_kind != "nse_company_filing"]
+            nse_filings = [e for e in deduped if e.source_kind == "nse_company_filing"]
+            # Prioritize corroborated/matched/regulator/policy RSS events for the 25-item LLM tagger!
+            rss_like.sort(
+                key=lambda e: (
+                    1 if e.source_kind in ("regulator_rss", "macro_calendar") else 0,
+                    len(e.corroborating_publishers),
+                    1 if e.symbols else 0,
+                ),
+                reverse=True,
+            )
+            tag_note = (
+                f" (tagging top {min(25, len(rss_like))} RSS/regulator events with LLM...)"
+                if (use_llm and rss_like)
+                else ""
+            )
+            _log(
+                f"Events: {len(raw_events)} raw -> {len(deduped)} deduped "
+                f"({len(rss_like)} RSS, {len(nse_filings)} NSE){tag_note}"
+            )
+            if use_llm and rss_like:
                 try:
-                    deduped, tag_warns = ev_mod.tag_events_with_llm(
-                        deduped,
+                    rss_like, tag_warns = ev_mod.tag_events_with_llm(
+                        rss_like,
                         known_sectors=known_sectors,
                         known_symbols=set(sym_names.keys()),
                         model=s["llm"]["quick_model"],
                         llm_cfg=s["llm"],
                     )
                     alerts.extend(tag_warns)
+                    rss_like = ev_mod.corroborate_and_dedupe_events(rss_like)
                 except LLMBudgetExceeded as e:
                     alerts.append(str(e))
                     use_llm = False
+            deduped = rss_like + nse_filings
 
             held_set = set(estore.books.open_qty_map(book_id).keys())
             if surveillance_override is not None:
                 surv_map = surveillance_override
             elif hasattr(service, "surveillance"):
-                surv_env = service.surveillance()
+                surv_env = _fetch_opt_refresh(service.surveillance, post_close_refresh)
                 surv_map = surv_env.data if (surv_env and surv_env.ok and isinstance(surv_env.data, dict)) else {}
             else:
                 surv_map = {}
             if price_bands_override is not None:
                 bands_map = price_bands_override
             elif hasattr(service, "price_bands"):
-                bands_env = service.price_bands()
+                bands_env = _fetch_opt_refresh(service.price_bands, post_close_refresh)
                 bands_map = bands_env.data if (bands_env and bands_env.ok and isinstance(bands_env.data, dict)) else {}
             else:
                 bands_map = {}
@@ -652,7 +842,7 @@ def _run_evening_inner(
             fii_net = dii_net = None
             fd_data = fii_dii_override
             if fd_data is None and hasattr(service, "fii_dii"):
-                fd_env = service.fii_dii()
+                fd_env = _fetch_opt_refresh(service.fii_dii, post_close_refresh)
                 if fd_env.ok and isinstance(fd_env.data, dict):
                     fd_data = fd_env.data
             if isinstance(fd_data, dict):
@@ -668,6 +858,24 @@ def _run_evening_inner(
             )
             sector_ranks = rank_sectors(tradable_df, prices_map, bench_df, events=classified)
 
+            # Exclude symbols researched to WATCH/PASS in the last 5 days unless they have a fresh major_event today.
+            cooldown_days = int(u_cfg.get("research_cooldown_days", 5))
+            cooldown_cutoff = latest_session - timedelta(days=cooldown_days)
+            recently_researched: set[str] = set()
+            for wl_item in estore.active_watchlist(today=latest_session):
+                upd = wl_item.get("updated_at")
+                upd_d = upd.date() if isinstance(upd, datetime) else None
+                if upd_d is None or upd_d >= cooldown_cutoff:
+                    recently_researched.add(str(wl_item["symbol"]).upper())
+            for r_row in estore.recent_runs(limit=10):
+                if r_row.get("slot") != "evening":
+                    continue
+                rd_val = r_row.get("run_date")
+                if isinstance(rd_val, date) and rd_val >= cooldown_cutoff:
+                    for c_item in r_row.get("candidates") or []:
+                        if isinstance(c_item, dict) and c_item.get("symbol"):
+                            recently_researched.add(str(c_item["symbol"]).upper())
+
             max_deep = int((ecfg.get("llm_budget") or {}).get("max_deep_research_per_evening", 5))
             max_per_sec = int(u_cfg.get("max_candidates_per_sector", 2))
             candidates = discover_candidates(
@@ -676,6 +884,7 @@ def _run_evening_inner(
                 sector_ranks,
                 events=classified,
                 held_symbols=held_set,
+                exclude_symbols=recently_researched,
                 limit=max_deep,
                 max_per_sector=max_per_sec,
             )
@@ -718,11 +927,11 @@ def _run_evening_inner(
             proposals.extend(stop_rep.exits)
             alerts.extend(stop_rep.alerts)
 
-            # Also honor any deterministic NSE company-filing `forced_sell` from today's event feed
+            # Also honor any deterministic NSE company-filing `forced_sell` strictly for the filing's issuer (`ev.symbols[:1]`)
             already_exiting = {p.symbol for p in proposals if p.side == "SELL"}
             for ev in classified:
-                if ev.action == "forced_sell":
-                    for sym in ev.symbols:
+                if ev.action == "forced_sell" and ev.source_kind == "nse_company_filing":
+                    for sym in ev.symbols[:1]:
                         if sym in held_set and sym not in already_exiting:
                             qty = estore.books.open_qty_map(book_id).get(sym, 0)
                             if qty > 0:
@@ -777,7 +986,7 @@ def _run_evening_inner(
                     use_llm = False
                     break
 
-                if rev.new_stop_price and cur_stop and rev.new_stop_price > cur_stop and not dry_run:
+                if rev.new_stop_price and (cur_stop is None or rev.new_stop_price > cur_stop) and not dry_run:
                     estore.books.update_trailing_stop(book_id, sym, rev.new_stop_price)
                 if rev.action == "EXIT":
                     proposals.append(
@@ -880,8 +1089,6 @@ def _run_evening_inner(
                                 "entry_plan": wplan.model_dump(mode="json"),
                                 "pre_event_risk_note": "",
                             }
-                            if not dry_run:
-                                estore.set_watchlist_status(wsym, "triggered")
 
             # 6b. Deep research + chart plan + conviction decision on up to 8 new candidates
             if lock_ok:
@@ -920,6 +1127,7 @@ def _run_evening_inner(
                                 llm=use_llm,
                                 research=True,
                                 with_documents=use_llm,
+                                research_only=True,
                                 on_step=(lambda step_name, _s=sym: _log(f"      {_s}: {step_name}")) if on_progress else None,
                             )
                             res_state = st_res.get("research") or {}
@@ -927,6 +1135,7 @@ def _run_evening_inner(
                                 "research": res_state,
                                 "data": st_res.get("freshness") or {},
                                 "timeline": res_state.get("timeline") or [],
+                                "memo_context": _extract_memo_context(st_res),
                             }
                     except LLMBudgetExceeded as e:
                         _log(f"  LLM call budget reached ({e}) — stopping further LLM research")
@@ -977,6 +1186,7 @@ def _run_evening_inner(
                             upcoming_risk_events=sym_risk_events,
                             model=s["llm"]["deep_model"],
                             llm_cfg=s["llm"],
+                            memo_context=r_out.get("memo_context"),
                             min_pos_pct=min_pos_pct,
                             max_pos_pct=max_pos_pct,
                             use_llm=use_llm,
@@ -1010,7 +1220,7 @@ def _run_evening_inner(
                             source_tags=list(cand.sources),
                             thesis_summary=dec.thesis[:300],
                             plan=plan.model_dump(mode="json"),
-                            status="watching" if dec.action == "WATCH" else "triggered",
+                            status="watching",  # promoted to 'triggered' ONLY after RiskGuard approves the BUY
                         )
 
                     if dec.action == "BUY" and is_chart_entry_triggered(plan, cand.price):
@@ -1061,6 +1271,7 @@ def _run_evening_inner(
                     )
                     if p.side == "BUY" and p.symbol in pending_journals:
                         jd = pending_journals[p.symbol]
+                        estore.set_watchlist_status(p.symbol, "triggered")
                         estore.add_journal_entry(
                             symbol=p.symbol,
                             industry=jd["industry"],
@@ -1384,6 +1595,7 @@ def _run_premarket_inner(
         rg_cfg = dict(ecfg.get("risk_guard") or {})
         min_pos_pct = float(rg_cfg.get("min_position_pct", 2.0))
         max_pos_pct = float(rg_cfg.get("max_position_pct", 25.0))
+        ev_mood = _latest_evening_mood(estore)
         wl_props: list[OrderProposal] = []
         wl_prices: dict[str, float] = {}
         wl_by_sym: dict[str, dict[str, Any]] = {}
@@ -1391,15 +1603,28 @@ def _run_premarket_inner(
             wsym = w["symbol"]
             if wsym in held or wsym in existing_buys or wsym in adverse_syms or wsym not in positive_syms:
                 continue
-            ref_px = float(w.get("entry_high") or w.get("entry_low") or 0.0)
+            ref_px = 0.0
             c_ent = estore.store.get(f"prices:{wsym}")
             if c_ent and isinstance(c_ent.data, pd.DataFrame) and not c_ent.data.empty:
                 ref_px = float(c_ent.data["Close"].iloc[-1])
+            elif w.get("entry_low"):
+                ref_px = float(w["entry_low"])
             if ref_px <= 0:
                 continue
+            # Honor non-buy_now chart triggers (breakout/pullback); confirmed overnight catalyst can promote buy_now WATCH.
+            wplan_raw = w.get("plan") or {}
+            if wplan_raw and w.get("entry_type") not in (None, "", "buy_now"):
+                try:
+                    wplan = ChartPlan.model_validate(wplan_raw)
+                    if not is_chart_entry_triggered(wplan, ref_px):
+                        continue
+                except Exception:  # noqa: BLE001
+                    pass
             wl_prices[wsym] = ref_px
             pf = estore.books.portfolio_dict(book_id, wl_prices, today=today)
-            wt = _conviction_to_weight_pct(float(w.get("conviction") or 0.5), min_pct=min_pos_pct, max_pct=max_pos_pct)
+            wt = _conviction_to_weight_pct(
+                float(w.get("conviction") or 0.5), min_pct=min_pos_pct, max_pct=max_pos_pct, mood=ev_mood
+            )
             qty = weight_to_qty(wt, float(pf["capital"]), ref_px)
             if qty > 0:
                 wl_props.append(
@@ -1416,8 +1641,10 @@ def _run_premarket_inner(
                 )
                 wl_by_sym[wsym] = w
         if wl_props:
-            rd = RiskGuard(estore.books, rg_cfg).filter_and_clip(book_id, wl_props, wl_prices)
-            for p in rd.approved:
+            approved_wl = _filter_proposals_with_planned_room(
+                estore, book_id, wl_props, wl_prices, rg_cfg, session_date=today
+            )
+            for p in approved_wl:
                 added_watchlist_buys.append(p.symbol)
                 if not dry_run:
                     spec = sim.resolve_symbol(p.symbol)
@@ -1600,8 +1827,8 @@ def _run_execute_inner(
                 }
                 for raw_ev in intra_evs:
                     cev = ev_mod.classify_event_action(raw_ev, held_symbols=set(held_map.keys()))
-                    if cev.action == "forced_sell":
-                        for sym in cev.symbols:
+                    if cev.action == "forced_sell" and cev.source_kind == "nse_company_filing":
+                        for sym in cev.symbols[:1]:
                             if sym in held_map and sym not in existing_sells:
                                 lots = estore.books.open_lots(book_id, sym)
                                 if not dry_run:
@@ -1623,6 +1850,8 @@ def _run_execute_inner(
 
         # 2. On 14:03 Budget / RBI policy days: re-rank sectors from live policy events & promote researched watchlist buys
         policy_buys_queued: list[str] = []
+        policy_quotes: dict[str, LiveQuote] = {}
+        pcfg = ecfg.get("pricing") or {}
         if is_policy_1403:
             wl = estore.active_watchlist(today=today)
             if wl:
@@ -1633,97 +1862,139 @@ def _run_execute_inner(
                     policy_evs, _pw = ev_mod.fetch_rss_feeds(
                         service.http, feed_keys=["rbi_press", "et_economy", "mint_markets"], lookback_hours=6
                     )
+                # Map live policy RSS headlines to symbols & sectors (NEVER fall back to yesterday's top 5 sectors!).
+                p_sym_names: dict[str, str] = {}
+                p_sym_inds: dict[str, str] = {}
+                cached_u = estore.store.get("symbols:niftytotalmarket_ex_reit")
+                if cached_u is not None and isinstance(cached_u.data, pd.DataFrame) and not cached_u.data.empty:
+                    for _, r in cached_u.data.iterrows():
+                        sy = str(r["symbol"]).strip().upper()
+                        p_sym_names[sy] = str(r.get("name") or sy)
+                        p_sym_inds[sy] = str(r.get("industry") or "Unknown")
+                for w in wl:
+                    p_sym_names.setdefault(w["symbol"], w["symbol"])
+                    p_sym_inds.setdefault(w["symbol"], w.get("industry") or "Unknown")
+                known_p_secs = {v for v in p_sym_inds.values() if v and v != "Unknown"}
+                policy_evs = ev_mod.match_universe_symbols(policy_evs, p_sym_names, p_sym_inds)
+                policy_evs = _match_policy_sectors(policy_evs, known_p_secs)
+                policy_evs = [_infer_media_direction(ev) for ev in policy_evs]
+
                 boosted_secs = {
                     sec
                     for ev in policy_evs
-                    if _infer_media_direction(ev).direction == "positive"
+                    if ev.direction == "positive"
                     for sec in ev.sectors
                 }
-                # Fallback to top sectors from latest evening run if policy RSS carries no explicit sector tags
-                if not boosted_secs:
-                    recent_runs = estore.recent_runs(limit=5)
-                    latest_ev_run = next((r for r in recent_runs if r.get("slot") == "evening" and r.get("sectors")), None)
-                    if latest_ev_run:
-                        boosted_secs = {sr["sector"] for sr in latest_ev_run["sectors"][:5] if sr.get("sector")}
-                rg_cfg_p = dict(ecfg.get("risk_guard") or {})
-                held_now = set(estore.books.open_qty_map(book_id).keys())
-                existing_buys = {
-                    i["symbol"]
-                    for i in estore.books.list_intents(book_id, statuses=["PLANNED"], session_date=today)
-                    if i["side"] == "BUY"
-                }
-                p_props: list[OrderProposal] = []
-                p_prices: dict[str, float] = {}
-                wl_lookup: dict[str, dict[str, Any]] = {}
-                for w in wl:
-                    wsym = w["symbol"]
-                    if wsym in held_now or wsym in existing_buys:
-                        continue
-                    if boosted_secs and w.get("industry") not in boosted_secs:
-                        continue
-                    ref_px = float(w.get("entry_high") or w.get("entry_low") or 0.0)
-                    if quotes_override and wsym in quotes_override and quotes_override[wsym].ltp:
-                        ref_px = float(quotes_override[wsym].ltp)
-                    if ref_px <= 0:
-                        continue
-                    p_prices[wsym] = ref_px
-                    pf = estore.books.portfolio_dict(book_id, p_prices, today=today)
-                    wt = _conviction_to_weight_pct(
-                        float(w.get("conviction") or 0.5),
-                        min_pct=float(rg_cfg_p.get("min_position_pct", 2.0)),
-                        max_pct=float(rg_cfg_p.get("max_position_pct", 25.0)),
-                    )
-                    qty = weight_to_qty(wt, float(pf["capital"]), ref_px)
-                    if qty > 0:
-                        p_props.append(
-                            OrderProposal(
-                                symbol=wsym,
-                                industry=w.get("industry") or "Unknown",
-                                side="BUY",
-                                action="BUY",
-                                qty=qty,
-                                decision_price=ref_px,
-                                stop_price=float(w.get("stop_price") or ref_px * 0.88),
-                                reason=f"policy-day ({policy_today.kind}) watchlist buy",
-                            )
+                if boosted_secs:
+                    rg_cfg_p = dict(ecfg.get("risk_guard") or {})
+                    ev_mood = _latest_evening_mood(estore)
+                    held_now = set(estore.books.open_qty_map(book_id).keys())
+                    existing_buys = {
+                        i["symbol"]
+                        for i in estore.books.list_intents(book_id, statuses=["PLANNED"], session_date=today)
+                        if i["side"] == "BUY"
+                    }
+                    eligible_wl = [
+                        w
+                        for w in wl
+                        if w["symbol"] not in held_now
+                        and w["symbol"] not in existing_buys
+                        and w.get("industry") in boosted_secs
+                    ]
+                    # Fetch live 1m quotes for eligible policy candidates when quotes_override isn't provided,
+                    # so decision_price is live LTP (or cached EOD close), NEVER entry_high (which stretches max_gap_pct!).
+                    if eligible_wl and quotes_override is None:
+                        policy_quotes = fetch_serial_1m_quotes(
+                            [w["symbol"] for w in eligible_wl],
+                            now_ist=now_i,
+                            max_age_minutes=float(pcfg.get("max_bar_age_minutes", 5.0)),
+                            min_completed_bars=int(pcfg.get("min_completed_bars", 5)),
+                            timeout_s=float(pcfg.get("per_symbol_timeout_s", 15.0)),
+                            retries=int(pcfg.get("retries", 2)),
+                            on_progress=on_progress,
                         )
-                        wl_lookup[wsym] = w
-                if p_props:
-                    rd_p = RiskGuard(estore.books, rg_cfg_p).filter_and_clip(book_id, p_props, p_prices)
-                    sim_p = SimBroker()
-                    for p in rd_p.approved:
-                        policy_buys_queued.append(p.symbol)
-                        if not dry_run:
-                            spec = sim_p.resolve_symbol(p.symbol)
-                            estore.books.create_intent(
-                                book_id,
-                                target_session_date=today,
-                                symbol=p.symbol,
-                                instrument_token=spec.token,
-                                industry=p.industry,
-                                side="BUY",
-                                action="BUY",
-                                qty=p.qty,
-                                decision_price=p.decision_price,
-                                stop_price=p.stop_price,
-                                reason=p.reason,
+                    q_src = quotes_override if quotes_override is not None else policy_quotes
+                    p_props: list[OrderProposal] = []
+                    p_prices: dict[str, float] = {}
+                    wl_lookup: dict[str, dict[str, Any]] = {}
+                    for w in eligible_wl:
+                        wsym = w["symbol"]
+                        ref_px = 0.0
+                        if q_src and wsym in q_src and q_src[wsym].fresh and q_src[wsym].ltp:
+                            ref_px = float(q_src[wsym].ltp)
+                        else:
+                            c_ent = estore.store.get(f"prices:{wsym}")
+                            if c_ent and isinstance(c_ent.data, pd.DataFrame) and not c_ent.data.empty:
+                                ref_px = float(c_ent.data["Close"].iloc[-1])
+                        if ref_px <= 0:
+                            continue
+                        # Verify price lies within the researched watchlist range [entry_low, entry_high].
+                        elo = float(w.get("entry_low") or 0.0)
+                        ehi = float(w.get("entry_high") or 0.0)
+                        if elo > 0 and ehi >= elo and not (elo <= ref_px <= ehi):
+                            continue
+                        p_prices[wsym] = ref_px
+                        pf = estore.books.portfolio_dict(book_id, p_prices, today=today)
+                        wt = _conviction_to_weight_pct(
+                            float(w.get("conviction") or 0.5),
+                            min_pct=float(rg_cfg_p.get("min_position_pct", 2.0)),
+                            max_pct=float(rg_cfg_p.get("max_position_pct", 25.0)),
+                            mood=ev_mood,
+                        )
+                        qty = weight_to_qty(wt, float(pf["capital"]), ref_px)
+                        if qty > 0:
+                            p_props.append(
+                                OrderProposal(
+                                    symbol=wsym,
+                                    industry=w.get("industry") or "Unknown",
+                                    side="BUY",
+                                    action="BUY",
+                                    qty=qty,
+                                    decision_price=ref_px,
+                                    stop_price=float(w.get("stop_price") or ref_px * 0.88),
+                                    reason=f"policy-day ({policy_today.kind}) watchlist buy",
+                                )
                             )
-                            w = wl_lookup[p.symbol]
-                            estore.set_watchlist_status(p.symbol, "triggered")
-                            estore.add_journal_entry(
-                                symbol=p.symbol,
-                                industry=p.industry,
-                                thesis=w.get("thesis_summary") or p.reason,
-                                invalidation=f"weekly close below Rs {p.stop_price or 0:,.2f}",
-                                conviction=float(w.get("conviction") or 0.5),
-                                source_tags=list(w.get("source_tags") or [policy_today.kind]),
-                                entry_plan=w.get("plan") or {},
-                                entry_date=today,
-                                pre_event_risk_note=f"Same-day policy action: {policy_today.title}",
-                                status="planned",
-                            )
+                            wl_lookup[wsym] = w
+                    if p_props:
+                        approved_p = _filter_proposals_with_planned_room(
+                            estore, book_id, p_props, p_prices, rg_cfg_p, session_date=today
+                        )
+                        sim_p = SimBroker()
+                        for p in approved_p:
+                            policy_buys_queued.append(p.symbol)
+                            if not dry_run:
+                                spec = sim_p.resolve_symbol(p.symbol)
+                                estore.books.create_intent(
+                                    book_id,
+                                    target_session_date=today,
+                                    symbol=p.symbol,
+                                    instrument_token=spec.token,
+                                    industry=p.industry,
+                                    side="BUY",
+                                    action="BUY",
+                                    qty=p.qty,
+                                    decision_price=p.decision_price,
+                                    stop_price=p.stop_price,
+                                    reason=p.reason,
+                                )
+                                w = wl_lookup[p.symbol]
+                                estore.set_watchlist_status(p.symbol, "triggered")
+                                estore.add_journal_entry(
+                                    symbol=p.symbol,
+                                    industry=p.industry,
+                                    thesis=w.get("thesis_summary") or p.reason,
+                                    invalidation=f"weekly close below Rs {p.stop_price or 0:,.2f}",
+                                    conviction=float(w.get("conviction") or 0.5),
+                                    source_tags=list(w.get("source_tags") or [policy_today.kind]),
+                                    entry_plan=w.get("plan") or {},
+                                    entry_date=today,
+                                    pre_event_risk_note=f"Same-day policy action: {policy_today.title}",
+                                    status="planned",
+                                )
                 alerts.append(
                     f"Policy day ({policy_today.title}): queued {len(policy_buys_queued)} researched watchlist buy(s)"
+                    + ("" if boosted_secs else " (no sectors with verified positive policy flow)")
                 )
 
         # 3. Collect all symbols needed across Explorer and matched rules_only baseline; fetch 1m quotes SERIALLY
@@ -1732,20 +2003,24 @@ def _run_execute_inner(
             for intent in estore.books.list_intents(bid, statuses=["PLANNED"], session_date=today):
                 needed_syms.add(intent["symbol"])
 
-        pcfg = ecfg.get("pricing") or {}
         if quotes_override is not None:
             quotes = dict(quotes_override)
         elif needed_syms:
-            _log(f"Fetching serial 1m Yahoo quotes for {len(needed_syms)} symbol(s)...")
-            quotes = fetch_serial_1m_quotes(
-                sorted(needed_syms),
-                now_ist=now_i,
-                max_age_minutes=float(pcfg.get("max_bar_age_minutes", 5.0)),
-                min_completed_bars=int(pcfg.get("min_completed_bars", 5)),
-                timeout_s=float(pcfg.get("per_symbol_timeout_s", 15.0)),
-                retries=int(pcfg.get("retries", 2)),
-                on_progress=on_progress,
-            )
+            missing_q = sorted(needed_syms - set(policy_quotes))
+            quotes = dict(policy_quotes)
+            if missing_q:
+                _log(f"Fetching serial 1m Yahoo quotes for {len(missing_q)} symbol(s)...")
+                quotes.update(
+                    fetch_serial_1m_quotes(
+                        missing_q,
+                        now_ist=now_i,
+                        max_age_minutes=float(pcfg.get("max_bar_age_minutes", 5.0)),
+                        min_completed_bars=int(pcfg.get("min_completed_bars", 5)),
+                        timeout_s=float(pcfg.get("per_symbol_timeout_s", 15.0)),
+                        retries=int(pcfg.get("retries", 2)),
+                        on_progress=on_progress,
+                    )
+                )
         else:
             quotes = {}
 
@@ -1824,7 +2099,7 @@ def _run_execute_inner(
                 f"{tr_sum.skipped_buys} skipped, {len(d_notes)} deferred sell(s)"
             )
 
-        # 5. Reconcile Explorer journal states: promote filled `planned -> open`, cancel unfilled, close exited!
+        # 5. Reconcile Explorer journal states: promote filled `planned -> open`, cancel unfilled/expired, close exited!
         if not dry_run:
             open_qty_now = estore.books.open_qty_map(book_id)
             for intent in estore.books.list_intents(book_id, statuses=["COMPLETE"], session_date=today):
@@ -1836,6 +2111,17 @@ def _run_execute_inner(
             ):
                 if intent["side"] == "BUY" and intent["symbol"] not in open_qty_now:
                     estore.cancel_planned_journal(intent["symbol"], intent.get("reason") or intent["status"])
+            # Also clean up orphaned `planned` journals whose earlier-session BUY intent was EXPIRED by Trader!
+            active_planned_syms = {
+                i["symbol"]
+                for i in estore.books.list_intents(book_id, statuses=["PLANNED", "SUBMITTED", "DEFERRED"])
+                if i["side"] == "BUY"
+            }
+            for pj in estore.list_journal(status="planned", limit=100):
+                psym = pj["symbol"]
+                ed = pj.get("entry_date")
+                if ed and ed <= today and psym not in active_planned_syms and psym not in open_qty_now:
+                    estore.cancel_planned_journal(psym, f"expired/unfilled before {today}")
             for j in estore.list_journal(status="open", limit=100):
                 sym = j["symbol"]
                 if j.get("counterfactual_entry_px") is None and sym in shared_ltps:

@@ -64,14 +64,16 @@ def evaluate_explorer_stops(
     announcements_fn: Callable[[str], list[NewsItem]] | None = None,
     corp_actions_fn: Callable[[str], list[dict[str, Any]]] | None = None,
     hard_surveillance_symbols: set[str] | None = None,
+    avoid_symbols: set[str] | None = None,
     stale_symbols: set[str] | None = None,
     dry_run: bool = False,
 ) -> StopEvaluation:
-    """Evaluate splits, hard NSE surveillance, company NSE governance vetoes, up-only trailing stops, and weekly/daily stops."""
+    """Evaluate splits, AVOID memos, hard surveillance, NSE governance vetoes, up-only stops, and weekly/daily stops."""
     rep = StopEvaluation()
     proposed = proposed_stops or {}
     stale = stale_symbols or set()
     hard_surv = {s.upper() for s in (hard_surveillance_symbols or set())}
+    avoid_set = {s.upper() for s in (avoid_symbols or set())}
     frozen = bs.frozen_symbols(book_id)
     hol = holidays or set()
 
@@ -106,9 +108,11 @@ def evaluate_explorer_stops(
             else None
         )
 
-        # 2. Deterministic hard NSE surveillance (ASM Stage II+/GSM/ESM) OR company's own NSE Reg-30 governance veto
+        # 2. Deterministic AVOID memo veto, hard NSE surveillance (ASM Stage II+/GSM/ESM), or own NSE Reg-30 veto
         gov_reason = None
-        if sym in hard_surv:
+        if sym in avoid_set:
+            gov_reason = f"governance veto: latest memo rated AVOID ({sym})"
+        elif sym in hard_surv:
             gov_reason = f"holding entered hard NSE surveillance ({sym})"
         elif announcements_fn is not None:
             cutoff = datetime.combine(latest_session - timedelta(days=3), datetime.min.time())

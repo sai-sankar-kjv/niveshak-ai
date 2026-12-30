@@ -36,7 +36,7 @@
 <div class="grid-3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;margin-bottom:1.25rem;">
   <section class="card">
     <div class="muted" style="font-size:.8rem;text-transform:uppercase;">Market Mood ({{ mood.as_of or 'n/a' }})</div>
-    <h2 style="margin:.35rem 0;">{{ (mood.mood or 'unknown') | upper }} · {{ mood.score or '—' }}/100</h2>
+    <h2 style="margin:.35rem 0;">{{ (mood.mood or 'unknown') | upper }} · {{ mood.score if mood.score is not none else '—' }}/100</h2>
     <p class="muted" style="font-size:.85rem;">{{ mood.summary or 'No evening mood snapshot yet.' }}</p>
   </section>
 

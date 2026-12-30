@@ -483,11 +483,9 @@ class DataService:
     def news(self, name: str, symbol: str, refresh: bool = False) -> DataEnvelope:
         short = (name or symbol).replace(" Ltd.", "").replace(" Limited", "").replace(" Ltd", "").strip()
         q = f'"{short}" share'
-        # A headline is relevant if it names the symbol, the full short name, or its first two words.
-        keys = {symbol.lower(), short.lower(), " ".join(short.lower().split()[:2])}
 
         def relevant(items):
-            kept = [i for i in news.dedupe(items) if any(k in i.title.lower() for k in keys)]
+            kept = [i for i in news.dedupe(items) if news.names_company(i.title, name, symbol)]
             if not kept:
                 raise NoData("no relevant headlines")
             return kept[:25]

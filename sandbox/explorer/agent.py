@@ -98,6 +98,7 @@ def decide_candidate(
     upcoming_risk_events: list[str],
     model: str,
     llm_cfg: dict[str, Any] | None = None,
+    memo_context: dict[str, Any] | None = None,
     min_pos_pct: float = 2.0,
     max_pos_pct: float = 25.0,
     use_llm: bool = True,
@@ -183,6 +184,8 @@ def decide_candidate(
         "upcoming_event_risks_5d": upcoming_risk_events[:4],
         "sizing_bounds_pct": {"min": min_pos_pct, "max": max_pos_pct},
     }
+    if memo_context:
+        payload["structured_analysis"] = memo_context
     lcfg = llm_cfg or {}
     try:
         dec = complete_json(

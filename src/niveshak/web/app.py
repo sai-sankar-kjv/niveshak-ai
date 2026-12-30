@@ -579,20 +579,41 @@ def _explorer_page_context(explorer_db: Path | None = None) -> dict:
     finally:
         con.close()
 
-    # Attach journal entry-plan levels (stop / add / exit) to open holdings for inline holding charts
+    # Aggregate multi-lot FIFO holdings per symbol and attach journal entry-plan levels for inline holding charts
     j_by_sym = {j["symbol"]: j for j in journal if j.get("status") == "open"}
-    holding_charts = []
+    agg_lots: dict[str, dict] = {}
     for lt in lots:
         sym = lt["symbol"]
-        buy_px = float(lt["buy_price"])
-        stop_px = float(lt["stop_price"]) if lt.get("stop_price") else round(buy_px * 0.85, 2)
+        q = int(lt["remaining_qty"])
+        px = float(lt["buy_price"])
+        stp = float(lt["stop_price"]) if lt.get("stop_price") else None
+        if sym not in agg_lots:
+            agg_lots[sym] = {
+                **lt,
+                "remaining_qty": q,
+                "_cost": q * px,
+                "stop_price": stp,
+            }
+        else:
+            cur = agg_lots[sym]
+            cur["remaining_qty"] += q
+            cur["_cost"] += q * px
+            if stp is not None and (cur["stop_price"] is None or stp > cur["stop_price"]):
+                cur["stop_price"] = stp
+    holding_charts = []
+    for sym, cur in agg_lots.items():
+        tot_q = max(int(cur["remaining_qty"]), 1)
+        buy_px = round(float(cur.pop("_cost")) / tot_q, 2)
+        stop_px = float(cur["stop_price"]) if cur.get("stop_price") else round(buy_px * 0.85, 2)
         plan = (j_by_sym.get(sym) or {}).get("entry_plan") or {}
         add_px = float(plan["add_level"]) if plan.get("add_level") else round(buy_px * 1.10, 2)
         lo_p = min(stop_px, buy_px) * 0.96
         hi_p = max(add_px, buy_px) * 1.04
         span = max(hi_p - lo_p, 1.0)
         holding_charts.append({
-            **lt,
+            **cur,
+            "buy_price": buy_px,
+            "stop_price": stop_px,
             "add_level": add_px,
             "exit_rule": plan.get("exit_rule", "weekly-close trailing stop"),
             "pct_stop": round((stop_px - lo_p) / span * 100.0, 1),
@@ -601,11 +622,20 @@ def _explorer_page_context(explorer_db: Path | None = None) -> dict:
         })
 
     # Rebased-to-start-date comparisons against Phase 1 live books in data/niveshak.db (read-only)
+    e_latest_nav = (
+        round(float(e_nav[-1]["modelled_nav"]) - ai_cost, 2)
+        if e_nav
+        else (float(e_book["initial_capital"]) if e_book else 0.0)
+    )
+    if e_nav and len(e_nav) >= 2 and float(e_nav[0]["modelled_nav"]) > 0:
+        e_ret_pct: float | None = round((e_latest_nav / float(e_nav[0]["modelled_nav"]) - 1.0) * 100.0, 2)
+    else:
+        e_ret_pct = _rebase_return_pct(e_nav, start_date, "modelled_nav")
     comparisons: list[dict] = [
         {
             "label": "Explorer (sandbox_explorer)",
-            "ret_pct": _rebase_return_pct(e_nav, start_date, "modelled_nav"),
-            "nav": float(e_nav[-1]["modelled_nav"]) if e_nav else (float(e_book["initial_capital"]) if e_book else 0.0),
+            "ret_pct": e_ret_pct,
+            "nav": e_latest_nav,
             "status": (e_book or {}).get("status", "uninitialized"),
         },
         {
@@ -652,7 +682,7 @@ def _explorer_page_context(explorer_db: Path | None = None) -> dict:
     today = now.date().isoformat()
     grouped: dict[tuple[str, str], list[str]] = {}
     for p in pending:
-        book = "Explorer" if p["book_id"] == e_id else "Baseline"
+        book = "Explorer" if p["book_id"] == e_id else ("Baseline" if p["book_id"] == b_id else str(p["book_id"]))
         grouped.setdefault((book, str(p["target_session_date"])), []).append(f"{p['side']} {p['symbol']}")
     last = runs[0] if runs else None
     run_status = {

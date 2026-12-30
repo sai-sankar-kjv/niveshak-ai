@@ -296,15 +296,23 @@ def _previous_close(
     if not missing and not differs:
         return last_prev
 
-    from niveshak.kernel.sentinel import _has_recent_split_or_bonus, _parse_ex_date
+    from niveshak.kernel.sentinel import _SPLIT_BONUS_RE, _has_recent_split_or_bonus, _parse_ex_date
 
     env = ds.corporate_actions(sym) if hasattr(ds, "corporate_actions") else None
-    actions = env.data if env and env.ok else []
+    if env is None or not env.ok:
+        # Cannot verify ex-dates / splits; fail closed (report stale_data) rather than risk a false -50% shock.
+        return None
+    actions = env.data or []
     if not missing:
         # On an ex-date the two closes differ by design; Yahoo's adjusted one is the right comparison.
         ex_dates = (_parse_ex_date(a.get("ex_date")) for a in actions)
         return last_prev if any(d and prev_bar_date < d <= bar_date for d in ex_dates) else nse_prev
-    # NSE's raw prices are unadjusted, so never bridge a gap that spans a split or bonus.
+    # NSE's raw prices are unadjusted, so never bridge a gap that spans a split or bonus (including mid-gap!).
+    for act in actions:
+        text = " ".join(str(act.get(k) or "") for k in ("subject", "purpose", "action", "kind", "detail"))
+        ex_d = _parse_ex_date(act.get("ex_date") or act.get("exDate") or act.get("date"))
+        if ex_d and prev_bar_date < ex_d <= bar_date and _SPLIT_BONUS_RE.search(text):
+            return None
     if any(_has_recent_split_or_bonus(actions, d) for d in (prev_bar_date, bar_date)):
         return None
     if nse_prev is not None:
@@ -637,7 +645,14 @@ def run_watch(
             ))
         ann_env = ds.announcements(sym, refresh=refresh_prices)
         if (wcfg.get("news_triage", True) or incident_days is not None) and hasattr(ds, "news"):
-            cname = memo.name if memo and memo.name else sym
+            cname = memo.name if memo and memo.name else None
+            if not cname and hasattr(ds, "resolve"):
+                try:
+                    inst = ds.resolve(sym)
+                    cname = getattr(inst, "name", None)
+                except Exception:  # noqa: BLE001 - best-effort name resolution
+                    cname = None
+            cname = cname or sym
             try:
                 n_env = ds.news(cname, sym, refresh=refresh_prices)
                 if n_env.ok and n_env.data:
@@ -872,6 +887,7 @@ def run_watch(
     judged: dict[str, str] = json.loads(wstore.get_state("incident_judged") or "{}")
     newly_judged: dict[str, str] = {}
     incident_reasons: dict[str, str] = {}  # symbols the AI rated critical
+    incident_crit_item: dict[str, object] = {}  # newest item the AI rated critical
     if holdings and wcfg.get("news_triage", True):
         news_hours = int(wcfg.get("news_lookback_hours", 48))
         # RSS timestamps from `news.py` are naive UTC; anchor live runs to current UTC time (synthetic dates to end-of-day).
@@ -882,16 +898,18 @@ def run_watch(
         )
         news_cutoff = ref_utc - timedelta(hours=news_hours)
         fresh_map: dict[str, tuple[str, object, str]] = {}  # nid -> (sym, NewsItem, dedup_key)
-        incident_map: dict[str, tuple[str, str]] = {}  # nid -> (sym, hash)
+        incident_map: dict[str, tuple[str, str, object]] = {}  # nid -> (sym, hash, NewsItem)
         llm_items: list[dict] = []
         # Incident items go first so the cap never drops them; each is judged once, not daily for 30 days.
         for sym, found in incidents.items():
             for item in found:
-                ihash = hashlib.sha256(f"{sym}:{item.title}:{item.published}".encode()).hexdigest()[:12]
+                ihash = hashlib.sha256(
+                    f"{sym}:{item.title}:{item.published}:{item.url or ''}".encode()
+                ).hexdigest()[:12]
                 if (ihash in judged and not force) or len(llm_items) >= _TRIAGE_CAP:
                     continue
                 nid = f"I{len(incident_map)}"
-                incident_map[nid] = (sym, ihash)
+                incident_map[nid] = (sym, ihash, item)
                 llm_items.append({
                     "id": nid,
                     "symbol": sym,
@@ -949,7 +967,7 @@ def run_watch(
                 ))
         # Without a configured model the default triager returns [] without judging anything.
         if used_llm_triage and (news_triager is not None or (s.get("llm") or {}).get("quick_model")):
-            newly_judged = {ihash: today.isoformat() for _, ihash in incident_map.values()}
+            newly_judged = {ihash: today.isoformat() for _, ihash, _ in incident_map.values()}
         if llm_items and not used_llm_triage:
             for row in llm_items:
                 if not row.get("incident") and _SEVERE_NEWS_RE.search(row["title"]):
@@ -961,7 +979,9 @@ def run_watch(
             fid = str(f.get("id") or "")
             if fid in incident_map:
                 if f.get("severity") == "critical":
-                    incident_reasons[incident_map[fid][0]] = str(f.get("reason") or "").strip()[:160]
+                    isym, _, crit_obj = incident_map[fid]
+                    incident_reasons[isym] = str(f.get("reason") or "").strip()[:160]
+                    incident_crit_item[isym] = crit_obj
                 continue
             hit = fresh_map.get(fid)
             if not hit:
@@ -993,8 +1013,12 @@ def run_watch(
             suppressed += 1
             continue
         first = found[0]
-        named = macro_mod.named_incident(found)
-        link = next((i.url for i in found if i.kind == "announcement" and i.url), named.url)
+        crit_item = incident_crit_item.get(sym)
+        named = crit_item if crit_item is not None else macro_mod.named_incident(found)
+        link = (
+            getattr(crit_item, "url", None)
+            or next((i.url for i in found if i.kind == "announcement" and i.url), named.url)
+        )
         reason = incident_reasons.get(sym)
         raw_alerts.append(WatchAlert(
             severity=severity,

@@ -44,6 +44,7 @@ class State(TypedDict, total=False):
     portfolio: dict
     use_llm: bool
     use_research: bool
+    research_only: bool
     with_documents: bool
     refresh: bool
     instrument: Instrument
@@ -240,7 +241,8 @@ class Pipeline:
 
     def _analyst(self, agent: str, st: State, **kw) -> tuple[AnalystReport, list[int]]:
         model = self.llm["quick_model"]
-        return run_analyst(agent, st["facts"][agent], model, st.get("use_llm", False), self.llm,
+        use_analyst_llm = bool(st.get("use_llm", False)) and not bool(st.get("research_only", False))
+        return run_analyst(agent, st["facts"][agent], model, use_analyst_llm, self.llm,
                            tech=check_facts(st["facts"]), **kw)
 
     def fundamental_agent(self, st: State) -> dict:
@@ -467,7 +469,8 @@ class Pipeline:
             cited += [i.strip() for grp in re.findall(r"\[([^\]]+)\]", " ".join(judge_txts)) for i in grp.split(",")]
             cited += store.ids("document")[:6] + store.ids("filing")[:8]
             plan_payload["evidence"] = {i: store.get(i).text[:2000] for i in dict.fromkeys(cited) if store.has(i)}
-        narrative, nwarn, deep_used = run_risk_manager(plan, facts, reports, self.llm["deep_model"], st.get("use_llm", False),
+        use_rm_llm = bool(st.get("use_llm", False)) and not bool(st.get("research_only", False))
+        narrative, nwarn, deep_used = run_risk_manager(plan, facts, reports, self.llm["deep_model"], use_rm_llm,
                                             self.llm, plan_payload)
         ann_events = macro.dedupe_announcements(data["announcements"].data or []) if data["announcements"].ok else []
         events = [n for n in ann_events if n.impact]
@@ -638,6 +641,7 @@ class Pipeline:
         on_step=None,
         research: bool | None = None,
         with_documents: bool = True,
+        research_only: bool = False,
     ) -> State:
         use, why = self.use_llm(llm)
         use_res = self.s.get("research", {}).get("enabled", True) if research is None else research
@@ -649,6 +653,7 @@ class Pipeline:
             "portfolio": portfolio or {},
             "use_llm": use,
             "use_research": use_res,
+            "research_only": bool(research_only),
             "with_documents": with_documents,
             "refresh": refresh,
             "warnings": [] if use or not llm else [f"LLM not used: {why}"],

@@ -63,11 +63,16 @@ def dedupe(items: list[NewsItem]) -> list[NewsItem]:
 
 
 def names_company(title: str, name: str | None, symbol: str) -> bool:
-    """Stricter than ``DataService.news`` relevance: no generic two-word prefixes such as "bank of" or "oil &"."""
+    """Stricter than a loose prefix check: strips leading 'The ' and skips generic prefixes like 'bank of' or 'central bank'."""
     short = re.sub(r"\s+(?:ltd|limited)\.?$", "", (name or symbol).strip(), flags=re.I).strip().lower()
+    short = re.sub(r"^the\s+", "", short)
     words = short.split()
     keys = {symbol.lower(), short}
-    if len(words) >= 2 and words[1] not in {"of", "and", "&", "the"}:
+    if (
+        len(words) >= 2
+        and words[1] not in {"of", "and", "&", "the"}
+        and not (len(words) >= 3 and words[2] == "of")
+    ):
         keys.add(" ".join(words[:2]))
     text = title.lower().replace("\u2019", "'")
     return any(re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text) for k in keys if k)

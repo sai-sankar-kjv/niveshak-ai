@@ -608,6 +608,95 @@ def test_scan_digest_and_scan_schedule_plist(tmp_path):
     assert d_ns is not None and "`NOSTOP`" in d_ns and "stop Rs" not in d_ns
 
 
+def test_watch_resolves_name_without_memo_fails_closed_on_corp_actions_error_and_quotes_critical_incident(tmp_path):
+    from types import SimpleNamespace
+
+    tue = date(2026, 12, 15)
+    store = Store(f"sqlite:///{tmp_path / 'w_fixes.db'}")
+    bench = _bull_bench(tue)
+
+    # 1. Holding with NO local memo resolves company name via ds.resolve() so company-name headlines are kept;
+    #    distinct generic Reg-30 PDFs with identical title+timestamp do not collide in incident_judged;
+    #    and critical escalation quotes the escalating item's title & URL.
+    day_ts = datetime(2026, 12, 15, 10, 0)
+    reg30 = "General Updates: Bank of Maharashtra has informed the Exchange about Disclosure under Regulation 30"
+    pdf_a = NewsItem(title=reg30, url="https://nsearchives.nseindia.com/corporate/MB_Cyber_incident.pdf",
+                     published=day_ts, source="NSE", kind="announcement")
+    pdf_b = NewsItem(title=reg30, url="https://nsearchives.nseindia.com/corporate/MB_Data_breach_update.pdf",
+                     published=day_ts, source="NSE", kind="announcement")
+    crit_news = NewsItem(
+        title="Bank of Maharashtra hit by ransomware attack; customer data leaked",
+        url="https://news.example/mahabank-leak",
+        published=datetime(2026, 12, 15, 12, 0),
+        source="Mint",
+    )
+
+    class _ResolvingDS(_FakeDS):
+        def resolve(self, sym: str):
+            return SimpleNamespace(symbol=sym, name="Bank of Maharashtra")
+
+        def corporate_actions(self, symbol: str, refresh: bool = False):
+            # Simulate failed NSE corporate_actions fetch for SPLITFAIL
+            if symbol == "SPLITFAIL":
+                return DataEnvelope(dataset="corp_actions", data=None, warnings=["NSE 403"])
+            return super().corporate_actions(symbol, refresh=refresh)
+
+    # 2. Failed corporate_actions on an ex-split date (Yahoo adjusted 200->202 vs raw NSE prev_close 1000)
+    #    must fail closed as stale_data, NEVER firing a false -80% critical price_shock!
+    split_df = _price_df([200.0] * 219 + [202.0], tue)
+    # 3. Multi-day (>4 calendar days) Yahoo gap with a split strictly in the middle must NOT bridge raw NSE prev_close.
+    gap_full = _price_df([100.0] * 220, tue)
+    mid_gap_df = gap_full.drop(gap_full.index[-6:-1])  # drops 5 business days (Dec 8..14); split on Dec 10!
+    bhav = pd.DataFrame(
+        [
+            {"date": tue, "open": 200.0, "high": 203.0, "low": 199.0, "close": 202.0, "prev_close": 1000.0, "volume": 1.0},
+            {"date": tue, "open": 50.0, "high": 51.0, "low": 49.0, "close": 50.0, "prev_close": 100.0, "volume": 1.0},
+            {"date": tue, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "prev_close": 100.0, "volume": 1.0},
+        ],
+        index=["SPLITFAIL", "MIDGAP", "MAHABANK"],
+    )
+    ds = _ResolvingDS(
+        store,
+        prices={"MAHABANK": _price_df([100.0] * 220, tue), "SPLITFAIL": split_df, "MIDGAP": mid_gap_df},
+        bench=bench,
+        bhav=bhav,
+        announcements={"MAHABANK": [pdf_a, pdf_b]},
+        news_items={"MAHABANK": [crit_news]},
+        actions={"MIDGAP": [{"subject": "Stock Split 2:1", "ex_date": "10-Dec-2026"}]},
+    )
+    pf = {
+        "holdings": [
+            {"symbol": s, "qty": 10, "avg_cost": 100.0, "buy_date": date(2026, 11, 2)}
+            for s in ("MAHABANK", "SPLITFAIL", "MIDGAP")
+        ]
+    }
+    seen_items: list[dict] = []
+
+    def triager(items, settings):
+        seen_items.extend(items)
+        return [
+            {"id": it["id"], "severity": "critical", "reason": "Customer data leaked"}
+            for it in items
+            if "customer data leaked" in it["title"].lower()
+        ]
+
+    rep = monitor.run_watch(
+        ds, pf, get_settings(), today=tue, dry_run=True, use_llm=True,
+        news_triager=triager, llm_runner=lambda *a: "deep", reports_root=tmp_path / "empty_reports",
+    )
+    # Both distinct PDFs AND the resolved-name news headline were sent to triage (no ihash collision, no drop!)
+    inc_sent = [it for it in seen_items if it.get("incident") and it["symbol"] == "MAHABANK"]
+    assert len(inc_sent) == 3
+    inc_alert = next(a for a in rep.alerts if a.category == "security_incident" and a.symbol == "MAHABANK")
+    assert inc_alert.severity == "critical"
+    assert "customer data leaked" in inc_alert.detail.lower()
+    assert "https://news.example/mahabank-leak" in inc_alert.detail
+    # Neither SPLITFAIL nor MIDGAP fired a false price_shock; both reported stale_data!
+    assert not any(a.category == "price_shock" for a in rep.alerts)
+    assert {"SPLITFAIL", "MIDGAP"} <= set(rep.stale_symbols)
+
+
+
 def test_prefilter_by_momentum_portfolio_symbols_and_monthly_scan_recognition(tmp_path):
     from niveshak.agents.graph import portfolio_symbols
     from niveshak.analytics.crowding import MomentumCrowdingReport, save_crowding

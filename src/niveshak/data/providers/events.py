@@ -375,11 +375,41 @@ def upcoming_macro_events(
 
 # ---------- Symbol matching, corroboration & deterministic classification ----------
 
+_NEG_EVENT_RE = re.compile(
+    r"\b(?:fraud|raid|raids|arrest|default|insolvency|cirp|sebi\s+(?:bans?|bars?|fines?|penal|order)|"
+    r"auditor\s+resign|downgrad(?:es?|ed|ing)?|slumps?|plunges?|crashes?|crashed|tumbles?|tanks?|"
+    r"misses?\s+estimates?|loss\s+widens?|profit\s+warning|guidance\s+cut|"
+    r"probe|investigation|penalty|show\s+cause|recall|plant\s+shut|fire\s+at|pledge\s+invok|"
+    r"cyber\s*(?:attack|breach|incident|fraud)|data\s+breach|ransomware)\b",
+    re.I,
+)
+_POS_EVENT_RE = re.compile(
+    r"\b(?:bags?\s+(?:an?\s+)?order|wins?\s+(?:\d+\s+)?(?:[\w\-]+\s+){0,2}(?:order|contract)|"
+    r"upgrad(?:es?|ed|ing)|beats?\s+estimates?|margin\s+beat|"
+    r"profit\s+(?:jumps?|surges?|soars?)|new\s+plant|commissions?|commissioned|buyback)\b",
+    re.I,
+)
+
+
+def infer_event_direction(ev: MarketEvent) -> EventDirection:
+    """Deterministic direction inference for untagged media/regulator headlines (respects explicit direction)."""
+    if ev.direction != "neutral":
+        return ev.direction
+    text = f"{ev.title} {ev.summary}"
+    if _NEG_EVENT_RE.search(text):
+        return "negative"
+    if _POS_EVENT_RE.search(text):
+        return "positive"
+    return "neutral"
+
+
 _GENERIC_SINGLE_NAMES = {
     "union", "solar", "indian", "delta", "metro", "prime", "power", "energy", "finance", "capital",
     "global", "national", "central", "general", "united", "standard", "premier", "supreme", "orient",
     "century", "modern", "future", "trident", "sterling", "prestige", "first", "value", "green", "blue",
     "royal", "crown", "titan", "asset", "credit", "bank", "steel", "infra", "housing", "telecom",
+    "clean", "idea", "amber", "campus", "rainbow", "prism", "action", "route", "intellect", "angel",
+    "star", "just", "home", "life", "care", "health", "force", "matrix", "spark", "quest", "focus",
 }
 
 
@@ -388,43 +418,74 @@ def match_universe_symbols(
     symbol_names: dict[str, str],
     symbol_industries: dict[str, str] | None = None,
 ) -> list[MarketEvent]:
-    """Attach matching NSE symbols & sectors to untagged RSS events using word-boundary matching.
+    """Attach matching NSE symbols & sectors to untagged RSS events using longest-span-first word-boundary matching.
 
-    Avoids substring false hits (e.g., 'union' matching 'Union Budget' or 'solar' matching 'solar policy').
+    Avoids substring/nested false hits:
+      - Masks longer matches first so 'State Bank of India' matches SBIN (never BANKINDIA) and
+        'Cyient DLM' matches CYIENTDLM (never parent CYIENT).
+      - Bare ticker matches are case-sensitive UPPERCASE (and skip generic English words like CLEAN/SOLAR/UNION).
     """
     ind_map = symbol_industries or {}
-    matchers: list[tuple[str, re.Pattern[str]]] = []
+    # (priority_len, symbol, compiled_pattern) — longest company names match and mask first.
+    name_matchers: list[tuple[int, str, re.Pattern[str]]] = []
+    ticker_matchers: list[tuple[int, str, re.Pattern[str]]] = []
+
     for sym, full_name in symbol_names.items():
         clean_sym = sym.strip().upper()
+        base_full = re.sub(r"^the\s+", "", str(full_name or "").strip(), flags=re.I)
+        full_clean = re.sub(r"(?<!\w)(?:limited|ltd\.?)(?!\w)", "", base_full, flags=re.I)
+        full_clean = re.sub(r"\s+", " ", full_clean).strip(" .")
         short = re.sub(
-            r"\b(?:limited|ltd\.?|india|industries|enterprises|corp\.?|corporation|pvt\.?|private)\b",
+            r"(?<!\w)(?:india|industries|enterprises|corp\.?|corporation|pvt\.?|private)(?!\w)",
             "",
-            full_name,
+            full_clean,
             flags=re.I,
         )
-        short = re.sub(r"\s+", " ", short).strip().lower()
-        pats: list[str] = []
-        if len(short) >= 5 and short not in _GENERIC_SINGLE_NAMES:
-            pats.append(rf"\b{re.escape(short)}\b")
-        elif len(full_name.strip()) >= 6:
-            full_clean = re.sub(r"\b(?:limited|ltd\.?)\b", "", full_name, flags=re.I).strip().lower()
-            if len(full_clean.split()) >= 2:
-                pats.append(rf"\b{re.escape(full_clean)}\b")
+        short = re.sub(r"\s+", " ", short).strip(" .")
+
+        phrases: list[str] = []
+        if len(full_clean) >= 6 and full_clean.lower() not in _GENERIC_SINGLE_NAMES:
+            phrases.append(full_clean)
+        if (
+            len(short) >= 5
+            and short.lower() != full_clean.lower()
+            and short.lower() not in _GENERIC_SINGLE_NAMES
+        ):
+            phrases.append(short)
+        for ph in phrases:
+            name_matchers.append((len(ph), clean_sym, re.compile(rf"(?<!\w){re.escape(ph)}(?!\w)", re.I)))
+
         if len(clean_sym) >= 4 and clean_sym.lower() not in _GENERIC_SINGLE_NAMES:
-            pats.append(rf"\b{re.escape(clean_sym.lower())}\b")
-        if pats:
-            matchers.append((clean_sym, re.compile("|".join(pats), re.I)))
+            # Bare ticker matches require exact uppercase (prevents lowercase English words matching tickers like CLEAN).
+            ticker_matchers.append((len(clean_sym), clean_sym, re.compile(rf"(?<!\w){re.escape(clean_sym)}(?!\w)")))
+
+    name_matchers.sort(key=lambda x: x[0], reverse=True)
+    ticker_matchers.sort(key=lambda x: x[0], reverse=True)
 
     out: list[MarketEvent] = []
     for ev in events:
         syms = list(dict.fromkeys(s.upper() for s in ev.symbols if s))
-        text_l = f"{ev.title} {ev.summary}".lower()
         if not syms and ev.source_kind != "nse_company_filing":
-            for sym, pat in matchers:
-                if pat.search(text_l):
+            masked = f"{ev.title} {ev.summary}"
+            for _, sym, pat in name_matchers:
+                if sym in syms:
+                    continue
+                m = pat.search(masked)
+                if m:
                     syms.append(sym)
+                    # Mask all occurrences of this longer name so nested shorter names cannot double-match.
+                    masked = pat.sub(lambda mm: " " * len(mm.group(0)), masked)
                     if len(syms) >= 5:
                         break
+            if len(syms) < 5:
+                for _, sym, pat in ticker_matchers:
+                    if sym in syms:
+                        continue
+                    if pat.search(masked):
+                        syms.append(sym)
+                        masked = pat.sub(lambda mm: " " * len(mm.group(0)), masked)
+                        if len(syms) >= 5:
+                            break
         secs = list(dict.fromkeys(ev.sectors + [ind_map[s] for s in syms if s in ind_map and ind_map[s]]))
         out.append(ev.model_copy(update={"symbols": syms, "sectors": secs}))
     return out
@@ -452,14 +513,18 @@ def corroborate_and_dedupe_events(events: list[MarketEvent]) -> list[MarketEvent
         if not is_wire_dup:
             unique_stories.append(ev)
 
-    # Step 2: Count genuinely independent publishers covering the SAME symbol with distinct text within 48h.
+    # Step 2: Count genuinely independent publishers covering the SAME symbol & coherent story/polarity within 48h.
+    eff_dirs = [infer_event_direction(ev) for ev in unique_stories]
+    tok_sets = [_norm_tokens(f"{ev.title} {ev.summary}") for ev in unique_stories]
+
     out: list[MarketEvent] = []
-    for ev in unique_stories:
+    for idx_a, ev in enumerate(unique_stories):
         pubs = list(dict.fromkeys(ev.corroborating_publishers or [ev.publisher]))
         if ev.source_kind == "media_rss" and ev.symbols:
             ev_syms = set(ev.symbols)
-            for other in unique_stories:
-                if other is ev or other.source_kind != "media_rss":
+            dir_a = eff_dirs[idx_a]
+            for idx_b, other in enumerate(unique_stories):
+                if idx_b == idx_a or other.source_kind != "media_rss":
                     continue
                 if other.publisher == ev.publisher or not (ev_syms & set(other.symbols)):
                     continue
@@ -467,6 +532,17 @@ def corroborate_and_dedupe_events(events: list[MarketEvent]) -> list[MarketEvent
                     continue
                 if ev.published_at and other.published_at:
                     if abs((ev.published_at - other.published_at).total_seconds()) > 48 * 3600:
+                        continue
+                dir_b = eff_dirs[idx_b]
+                # Never let opposing positive/negative stories corroborate each other!
+                if dir_a != "neutral" and dir_b != "neutral" and dir_a != dir_b:
+                    continue
+                # If neither pair shares confirmed non-neutral polarity, require real topic overlap (beyond symbol name).
+                if not (dir_a != "neutral" and dir_a == dir_b):
+                    sym_toks = {s.lower() for s in (ev_syms | set(other.symbols))}
+                    ta = tok_sets[idx_a] - sym_toks
+                    tb = tok_sets[idx_b] - sym_toks
+                    if _jaccard(ta, tb) < 0.15 and len(ta & tb) < 2:
                         continue
                 if other.publisher not in pubs:
                     pubs.append(other.publisher)
@@ -484,7 +560,8 @@ def classify_event_action(
 
     CRITICAL INVARIANT:
     - `forced_sell` is ONLY triggered by deterministic rules (`EVENT_RULES` governance veto or hard NSE surveillance)
-      on the holding's OWN NSE Reg-30 corporate filing (`source_kind == "nse_company_filing"`).
+      on the holding's OWN NSE Reg-30 corporate filing (`source_kind == "nse_company_filing"`), checking solely the
+      filing's issuer (`ev.symbols[:1]`), never LLM-tagged secondary symbols.
     - SEBI/RBI RSS headlines and LLM-tagged news NEVER trigger `forced_sell`; they route to `review` / `policy_rerank`.
     """
     held = {s.upper() for s in (held_symbols or set())}
@@ -492,17 +569,19 @@ def classify_event_action(
     ev_syms = {s.upper() for s in ev.symbols}
     hits_holding = bool(ev_syms & held)
 
-    # 1. Company's own NSE Reg-30 filing -> deterministic forced sell check
+    # 1. Company's own NSE Reg-30 filing -> deterministic forced sell check strictly on the issuer (`ev.symbols[:1]`)
     if ev.source_kind == "nse_company_filing":
+        issuer_syms = {ev.symbols[0].upper()} if ev.symbols else set()
+        hits_issuer = bool(issuer_syms & held)
         impact, veto = macro_mod.classify_event(ev.title)
-        if hits_holding and (veto or bool(ev_syms & held & hard_surv)):
+        if hits_issuer and (veto or bool(issuer_syms & held & hard_surv)):
             why = "deterministic governance veto on company NSE filing" if veto else "holding entered hard NSE surveillance"
             return ev.model_copy(update={"direction": "negative", "action": "forced_sell", "action_reason": why})
         if impact > 0:
             return ev.model_copy(
                 update={"direction": "positive", "action": "research", "action_reason": "positive company NSE filing"}
             )
-        if impact < 0 and hits_holding:
+        if impact < 0 and hits_issuer:
             return ev.model_copy(
                 update={"direction": "negative", "action": "review", "action_reason": "adverse non-veto NSE filing on holding"}
             )
@@ -592,7 +671,11 @@ def tag_events_with_llm(
             updated.append(ev)
             continue
         new_secs = list(dict.fromkeys(ev.sectors + [s for s in tag.sectors if not valid_secs or s in valid_secs]))
-        new_syms = list(dict.fromkeys(ev.symbols + [s.upper() for s in tag.symbols if s.upper() in valid_syms]))
+        # NEVER append LLM-extracted symbols onto an `nse_company_filing` (preserves issuer-only forced_sell invariant!).
+        if ev.source_kind == "nse_company_filing":
+            new_syms = list(ev.symbols)
+        else:
+            new_syms = list(dict.fromkeys(ev.symbols + [s.upper() for s in tag.symbols if s.upper() in valid_syms]))
         # Never let LLM overwrite a deterministic forced_sell or promote an event to forced_sell!
         updated.append(ev.model_copy(update={"sectors": new_secs, "symbols": new_syms, "direction": tag.direction}))
     return updated, warns

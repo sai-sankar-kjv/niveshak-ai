@@ -115,12 +115,17 @@ _INCIDENT = (
     r"|(?:it|information)\s+security\s+incidents?)"
 )
 _INCIDENT_RE = re.compile(rf"\b{_INCIDENT}\b", re.IGNORECASE)
-# Only a denial of the incident itself; "denies negligence after a cyber fraud" is still an incident.
+# Only a denial of the incident itself; "denies negligence after a cyber fraud" and
+# "denies customer data leak after cyber attack" are still incidents.
 _DENIAL_RE = re.compile(
     r"\b(?:den(?:y|ies|ied|ying)|refut(?:e|es|ed|ing))\b"
-    rf"(?:(?!\b(?:after|over|following|amid)\b)[^.;:]){{0,60}}?\b{_INCIDENT}\b"
+    rf"(?:(?!\b(?:after|over|following|amid|during)\b)[^.;:]){{0,60}}?\b{_INCIDENT}\b"
     r"|\bbaseless\b|\bfalse\b[^.;:]{0,60}?\ballegations?\b"
     rf"|\bno\s+such\s+(?:breach|incident|{_INCIDENT})\b",
+    re.IGNORECASE,
+)
+_CONFIRMED_AFTER_RE = re.compile(
+    rf"\b(?:after|following|amid|during)\b[^.;:]{{0,60}}?\b{_INCIDENT}\b",
     re.IGNORECASE,
 )
 _VENDOR_PR_RE = re.compile(
@@ -149,7 +154,9 @@ def _incident_text(item: NewsItem) -> str:
 def is_security_incident(item: NewsItem) -> bool:
     """True when a filing or headline reports a cyber/data incident (title or attached PDF file name)."""
     text = _incident_text(item)
-    if not _INCIDENT_RE.search(text) or _DENIAL_RE.search(text):
+    if not _INCIDENT_RE.search(text):
+        return False
+    if _DENIAL_RE.search(text) and not _CONFIRMED_AFTER_RE.search(text):
         return False
     return not (_VENDOR_PR_RE.search(text) and not _VICTIM_RE.search(text))
 
